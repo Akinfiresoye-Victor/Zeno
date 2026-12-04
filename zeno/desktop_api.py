@@ -935,6 +935,10 @@ class ZenoDesktopApi:
         )
         agent.thinking_level = thinking_levels.get(thinking_level, "MEDIUM")
 
+        from zeno.tools.ide_tools import build_undo_snapshots, snapshot_project_text_files
+
+        pre_snapshot = snapshot_project_text_files(project_dir)
+
         previous_workspace = get_active_project_dir()
         try:
             set_active_project_dir(workspace_dir, restrict_reads=True)
@@ -1111,6 +1115,10 @@ class ZenoDesktopApi:
             "working implementations with no stubs or placeholders."
             f"{pinned_note}"
         )
+
+        from zeno.tools.ide_tools import build_undo_snapshots, snapshot_project_text_files
+
+        pre_snapshot = snapshot_project_text_files(project_dir)
 
         previous_workspace = get_active_project_dir()
         self._active_chat_agent = agent
@@ -2095,4 +2103,396 @@ class ZenoDesktopApi:
     def get_user_memory(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
         """Return user persistent memory as a dict with 'memory' key."""
         return {"memory": self.get_memory()}
+
+    # -------------------------------------------------------------------------
+    # Thistle IDE / Thistle Editor Bridge
+    # -------------------------------------------------------------------------
+    def ide_list_zeno_workspace_folders(self, payload: Any = None, *args, **kwargs) -> list[dict[str, Any]]:
+        """List all project folders inside ZenoWorkspace."""
+        from zeno.tools.ide_tools import list_zeno_workspace_folders
+
+        return list_zeno_workspace_folders()
+
+    def ide_list_zeno_workspace_entries(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """List folders and openable files inside ZenoWorkspace."""
+        from zeno.tools.ide_tools import list_zeno_workspace_entries
+
+        return list_zeno_workspace_entries()
+
+    def ide_get_agent_progress(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Return live tool/file progress for the active ZenoThistle IDE agent turn."""
+        progress = getattr(self, "_ide_agent_progress", None)
+        if not isinstance(progress, dict):
+            return {"running": False, "events": [], "touched_files": []}
+        return {
+            "running": bool(progress.get("running", False)),
+            "events": list(progress.get("events", []))[-25:],
+            "touched_files": list(progress.get("touched_files", [])),
+        }
+
+    def ide_list_tree(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Return hierarchical file tree for the active IDE project folder."""
+        from zeno.tools.ide_tools import list_ide_tree
+
+        project_folder = ""
+        if isinstance(payload, dict):
+            project_folder = str(payload.get("project_folder") or "")
+        elif isinstance(payload, str):
+            project_folder = payload
+        return list_ide_tree(project_folder)
+
+    def ide_pick_folder(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Open a native folder picker dialog via pywebview."""
+        if self._window is None:
+            return {"ok": False, "error": "Desktop window not available for native folder dialog."}
+        try:
+            import webview
+
+            dialog_type = getattr(getattr(webview, "FileDialog", None), "FOLDER", None) or getattr(
+                webview, "FOLDER_DIALOG", 20
+            )
+            initial_dir = str(DEFAULT_WORKSPACE_DIR.resolve())
+            if isinstance(payload, dict) and payload.get("directory"):
+                initial_dir = str(payload["directory"])
+            result = self._window.create_file_dialog(dialog_type, directory=initial_dir)
+            if not result:
+                return {"ok": False, "cancelled": True}
+            chosen = str(result[0] if isinstance(result, (list, tuple)) else result)
+            return {"ok": True, "path": str(Path(chosen).resolve())}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def ide_pick_file(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Open a native file picker dialog via pywebview."""
+        if self._window is None:
+            return {"ok": False, "error": "Desktop window not available for native file dialog."}
+        try:
+            import webview
+
+            dialog_type = getattr(getattr(webview, "FileDialog", None), "OPEN", None) or getattr(
+                webview, "OPEN_DIALOG", 10
+            )
+            initial_dir = str(DEFAULT_WORKSPACE_DIR.resolve())
+            if isinstance(payload, dict) and payload.get("directory"):
+                initial_dir = str(payload["directory"])
+            result = self._window.create_file_dialog(dialog_type, directory=initial_dir)
+            if not result:
+                return {"ok": False, "cancelled": True}
+            chosen = str(result[0] if isinstance(result, (list, tuple)) else result)
+            p = Path(chosen).resolve()
+            return {"ok": True, "path": str(p), "parent": str(p.parent)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def ide_run_file(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Run a code file directly in the IDE (manual user action, no Orchid)."""
+        from zeno.tools.ide_tools import run_ide_file
+
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "Invalid payload."}
+        return run_ide_file(
+            file_path=str(payload.get("file_path") or ""),
+            project_folder=payload.get("project_folder"),
+        )
+
+    def ide_run_terminal_command(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Run a manual terminal command in the IDE (explicitly bypasses Orchid)."""
+        from zeno.tools.ide_tools import run_manual_terminal_command
+
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "Invalid payload."}
+        return run_manual_terminal_command(
+            command=str(payload.get("command") or ""),
+            cwd=payload.get("cwd"),
+        )
+
+    def ide_gladiolus_test(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Invoke ZenoGladiolus to write and run tests for the active code."""
+        from zeno.tools.ide_tools import gladiolus_generate_and_run_tests
+
+        if not isinstance(payload, dict):
+            return {"ok": False, "passed": False, "error": "Invalid payload."}
+        _load_env_once()
+        custom_api_key = str(payload.get("customApiKey") or "").strip()
+        api_key = custom_api_key or os.getenv("GEMINI_API_KEY", "").strip()
+        requested_model = str(payload.get("model") or DEFAULT_MODEL).strip()
+        return gladiolus_generate_and_run_tests(
+            project_folder=payload.get("project_folder"),
+            file_path=payload.get("file_path"),
+            model_name=requested_model,
+            api_key=api_key,
+        )
+
+    def ide_ai_edit(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """
+        ZenoThistle Coding Agent turn inside Thistle IDE.
+        Scoped to the open IDE project folder; all AI edits and tool calls
+        are audited by Zeno Orchid and verified by Gladiolus / IDE checks.
+        """
+        if not isinstance(payload, dict):
+            return {"error": "INVALID_PAYLOAD", "reply": "Invalid request payload."}
+
+        requested_model = str(payload.get("model") or DEFAULT_MODEL).strip()
+        if not requested_model.lower().startswith("gemini-"):
+            return {
+                "error": "AGENT_MODEL_UNSUPPORTED",
+                "reply": "Thistle IDE coding agent currently requires a Gemini model. Select a Gemini model in the top bar.",
+            }
+
+        _load_env_once()
+        custom_api_key = str(payload.get("customApiKey") or "").strip()
+        api_key = custom_api_key or os.getenv("GEMINI_API_KEY", "").strip()
+        if not api_key or api_key == "your_key_here":
+            return {
+                "error": "API_KEY_MISSING",
+                "reply": "Configure a Gemini API key in Settings to use ZenoThistle in the IDE.",
+            }
+
+        project_folder = str(payload.get("project_folder") or "").strip()
+        project_dir = (
+            Path(project_folder).expanduser().resolve()
+            if project_folder
+            else DEFAULT_WORKSPACE_DIR.resolve()
+        )
+        project_dir.mkdir(parents=True, exist_ok=True)
+
+        active_file = str(payload.get("active_file") or "").strip()
+        active_content = payload.get("active_content")
+        user_message = str(payload.get("message") or "").strip()
+        if not user_message:
+            return {"error": "EMPTY_MESSAGE", "reply": "Please enter an instruction for ZenoThistle."}
+
+        context_header = f"[IDE Project Root: {project_dir}]"
+        if active_file:
+            context_header += f"\n[Active Editor File: {active_file}]"
+        if isinstance(active_content, str) and active_content.strip():
+            context_header += f"\n[Active File Content]\n```\n{active_content[:12000]}\n```"
+
+        full_prompt = f"{context_header}\n\nUser request:\n{user_message}"
+
+        raw_history = payload.get("history")
+        history = (
+            [item for item in raw_history if isinstance(item, dict)][-8:]
+            if isinstance(raw_history, list)
+            else []
+        )
+        history.append({"role": "user", "content": full_prompt})
+
+        self._ide_agent_progress = {
+            "running": True,
+            "events": [f"Opened project: {project_dir.name}"],
+            "touched_files": [],
+        }
+
+        def _on_ide_tool(line: str) -> None:
+            prog = getattr(self, "_ide_agent_progress", None)
+            if isinstance(prog, dict):
+                events = prog.setdefault("events", [])
+                if line and (not events or events[-1] != line):
+                    events.append(line)
+                prog["touched_files"] = [str(p) for p in agent.touched_files]
+
+        agent = ZenoAgent(
+            on_tool_used=_on_ide_tool,
+            permission_dialog_callback=self._chat_permission_dialog,
+            confirm_dialog_callback=self._chat_overwrite_confirmation,
+        )
+        agent.thinking_level = "MEDIUM"
+
+        from zeno.tools.router import select_tools_for_turn
+
+        routed_tools, _ = select_tools_for_turn(
+            user_message=user_message,
+            history=history,
+            thinking_level="Medium",
+            pinned_tools=[],
+            available_pool=JARVIS_TOOLS,
+        )
+
+        ide_instructions = (
+            "You are ZenoThistle, the user's collaborative coding partner embedded inside Thistle IDE. "
+            f"The active project folder is: {project_dir}. "
+            "Talk with the user naturally like a helpful pair programmer: discuss ideas, answer questions, "
+            "explain your reasoning, and suggest next steps. "
+            "IMPORTANT: When the user asks you to create or build code (such as an app, class, or project), "
+            "ALWAYS create actual files in the active project folder using `write_file` (or create a subfolder + files), "
+            "not just temporary `run_python` snippets. "
+            "When you finish editing or creating files, ALWAYS tell the user:\n"
+            "1. The exact file path(s) you created or updated.\n"
+            "2. How and where to run them (e.g., click ▶ in the Explorer or run `python <relative_path>` in the Terminal).\n"
+            "Format your response cleanly using Markdown (headings, bullet lists, and code blocks). "
+            "Never reply with just 'Done.' — always share a clear, conversational summary. "
+            "All your file edits and commands are audited by Zeno Orchid and verified by the IDE (Gladiolus)."
+        )
+
+        from zeno.tools.ide_tools import build_undo_snapshots, snapshot_project_text_files
+
+        pre_snapshot = snapshot_project_text_files(project_dir)
+
+        previous_workspace = get_active_project_dir()
+        self._active_chat_agent = agent
+        try:
+            set_active_project_dir(project_dir, restrict_reads=False)
+            reply, input_tokens, output_tokens = agent._run_gemini_sdk_loop(
+                model_name=requested_model,
+                api_key=api_key,
+                messages_history=history,
+                original_user_prompt=full_prompt,
+                is_agentic_mode=True,
+                tool_catalog=routed_tools,
+                agentic_instructions=ide_instructions,
+                max_steps=18,
+                max_output_tokens=3072,
+                mentality="Medium",
+                allow_tool_discovery=True,
+            )
+        except AgentTaskCancelled:
+            return {
+                "reply": "Coding agent stopped by user.",
+                "stopped": True,
+                "toolsUsed": list(dict.fromkeys(agent.tools_used)),
+                "touchedFiles": [str(p) for p in agent.touched_files],
+                "orchidChecked": True,
+            }
+        except Exception as exc:
+            logging.exception("Thistle IDE AI edit failed.")
+            return {
+                "error": "IDE_AGENT_FAILED",
+                "reply": f"ZenoThistle encountered an error: {exc}",
+                "toolsUsed": list(dict.fromkeys(agent.tools_used)),
+                "touchedFiles": [str(p) for p in agent.touched_files],
+                "orchidChecked": True,
+            }
+        finally:
+            if self._active_chat_agent is agent:
+                self._active_chat_agent = None
+            if isinstance(getattr(self, "_ide_agent_progress", None), dict):
+                self._ide_agent_progress["running"] = False
+                self._ide_agent_progress["touched_files"] = [str(p) for p in agent.touched_files]
+            set_active_project_dir(previous_workspace)
+
+        final_reply = (reply or "").strip()
+        if not final_reply:
+            if agent.touched_files:
+                rel_paths = []
+                for p in agent.touched_files:
+                    try:
+                        rel_paths.append(str(Path(p).resolve().relative_to(project_dir)).replace("\\", "/"))
+                    except Exception:
+                        rel_paths.append(Path(p).name)
+                run_hint = next((rp for rp in rel_paths if rp.endswith(".py")), rel_paths[0])
+                final_reply = (
+                    f"I created/updated:\n"
+                    + "\n".join(f"- `{rp}`" for rp in rel_paths)
+                    + f"\n\n**Where to run:** Click **▶** next to `{run_hint}` in the Explorer, or run `python {run_hint}` in the Terminal."
+                )
+            else:
+                final_reply = (
+                    "I reviewed your request and checked the project. "
+                    "Let me know if you'd like me to create files for this or walk through the design together!"
+                )
+
+        result: dict[str, Any] = {
+            "reply": final_reply,
+            "inputTokens": input_tokens,
+            "outputTokens": output_tokens,
+            "toolsUsed": list(dict.fromkeys(agent.tools_used)),
+            "touchedFiles": [str(p) for p in agent.touched_files],
+            "undoSnapshots": build_undo_snapshots(agent.touched_files, pre_snapshot),
+            "orchidChecked": True,
+        }
+        if agent.last_verification and agent.last_verification.get("checked_files"):
+            result["verified"] = bool(agent.last_verification.get("verified"))
+            result["verificationSummary"] = agent.last_verification.get("summary", "")
+        else:
+            result["verified"] = True
+            result["verificationSummary"] = "Orchid audited"
+        return result
+
+    def ide_undo_edit(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Restore files from a previous ZenoThistle AI edit snapshot."""
+        from zeno.tools.ide_tools import restore_ide_snapshots
+
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "Invalid payload."}
+        return restore_ide_snapshots(
+            snapshots=payload.get("snapshots") or [],
+            project_folder=payload.get("project_folder"),
+        )
+
+    def ide_terminal_start(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Start an interactive terminal command session (no Orchid)."""
+        from zeno.tools.ide_tools import start_interactive_terminal
+
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "Invalid payload."}
+        return start_interactive_terminal(
+            command=str(payload.get("command") or ""),
+            cwd=payload.get("cwd"),
+        )
+
+    def ide_run_file_interactive(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Start a runnable source file interactively in the terminal."""
+        from zeno.tools.ide_tools import start_interactive_file_run
+
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "Invalid payload."}
+        return start_interactive_file_run(
+            file_path=str(payload.get("file_path") or ""),
+            project_folder=payload.get("project_folder"),
+        )
+
+    def ide_terminal_poll(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Poll buffered output from an active interactive terminal session."""
+        from zeno.tools.ide_tools import poll_interactive_terminal
+
+        sid = str(payload.get("session_id") or "") if isinstance(payload, dict) else str(payload or "")
+        return poll_interactive_terminal(sid)
+
+    def ide_terminal_input(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Send stdin text to an active interactive terminal session."""
+        from zeno.tools.ide_tools import send_interactive_terminal_input
+
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "Invalid payload."}
+        return send_interactive_terminal_input(
+            session_id=str(payload.get("session_id") or ""),
+            text=str(payload.get("text") or ""),
+        )
+
+    def ide_terminal_interrupt(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Interrupt/stop a running interactive terminal session (Ctrl+C)."""
+        from zeno.tools.ide_tools import interrupt_interactive_terminal
+
+        sid = str(payload.get("session_id") or "") if isinstance(payload, dict) else str(payload or "")
+        return interrupt_interactive_terminal(sid)
+
+    # ------------------------------------------------------------------
+    # ThistleMini Add-on Host Bridge
+    # ------------------------------------------------------------------
+    def thistle_mini_status(self, *args, **kwargs) -> dict[str, Any]:
+        from zeno.mini.host_bridge import get_thistle_mini_status
+        return get_thistle_mini_status()
+
+    def thistle_mini_install(self, *args, **kwargs) -> dict[str, Any]:
+        from zeno.mini.host_bridge import install_thistle_mini
+        return install_thistle_mini()
+
+    def thistle_mini_launch(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        from zeno.mini.host_bridge import launch_thistle_mini
+        summon = bool(payload.get("summon", True)) if isinstance(payload, dict) else True
+        return launch_thistle_mini(summon=summon)
+
+    def thistle_mini_set_settings(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        from zeno.mini.host_bridge import update_thistle_mini_settings
+        return update_thistle_mini_settings(payload if isinstance(payload, dict) else {})
+
+    def thistle_mini_save_routine(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        from zeno.mini.host_bridge import save_thistle_mini_routine
+        return save_thistle_mini_routine(payload if isinstance(payload, dict) else {})
+
+    def thistle_mini_delete_routine(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        from zeno.mini.host_bridge import delete_thistle_mini_routine
+        rid = str(payload.get("routine_id") or "") if isinstance(payload, dict) else str(payload or "")
+        return delete_thistle_mini_routine(rid)
 

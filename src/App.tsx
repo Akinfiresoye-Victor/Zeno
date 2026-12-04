@@ -9,10 +9,12 @@ import { api } from './services/api';
 import { Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
 import { AssistantPage } from './pages/AssistantPage';
+import { ThistleIdePage } from './pages/ThistleIdePage';
 import { FilesPage } from './pages/FilesPage';
 import { ToolsPage } from './pages/ToolsPage';
 import { MemoryPage } from './pages/MemoryPage';
 import { MascotPage } from './pages/MascotPage';
+import { ThistleMiniPage } from './pages/ThistleMiniPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { FileViewerModal } from './components/common/FileViewerModal';
 import { MascotProvider } from './components/mascot/MascotProvider';
@@ -20,7 +22,7 @@ import { MascotOverlay } from './components/mascot/MascotOverlay';
 import { mascotBus } from './mascot/bus';
 import { mascotContext } from './mascot/context';
 import { isTheme } from './ui/theme';
-import { isLiteEnabled, useLiteMode } from './ui/lite';
+import { getPerformanceMode, isLiteEnabled, setPerformanceMode, useLiteMode, usePerformanceMode } from './ui/lite';
 
 const PROVIDER_MODELS: Record<string, string[]> = {
   Gemini: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'],
@@ -76,6 +78,14 @@ export default function App() {
   const [pendingToolAttach, setPendingToolAttach] = useState<string | null>(null);
   const [filesRefreshKey, setFilesRefreshKey] = useState(0);
   const liteMode = useLiteMode();
+  const perfMode = usePerformanceMode();
+  const isIdeDisabled = perfMode === 'low';
+
+  useEffect(() => {
+    if (isIdeDisabled && activeTab === 'ide') {
+      setActiveTab('assistant');
+    }
+  }, [isIdeDisabled, activeTab]);
 
   useEffect(() => {
     mascotContext.setPage(activeTab);
@@ -111,6 +121,7 @@ export default function App() {
         if (isTheme(savedTheme)) {
           (window as any).pywebview?.api?.set_window_theme?.({ theme: savedTheme }).catch(() => {});
         }
+        setPerformanceMode(getPerformanceMode());
         if (isLiteEnabled()) {
           (window as any).pywebview?.api?.set_lite_mode?.({ enabled: true }).catch(() => {});
         }
@@ -332,6 +343,17 @@ export default function App() {
             />
           </div>
 
+          {!isIdeDisabled && (
+            <div className={`flex min-w-0 flex-1 overflow-hidden ${activeTab === 'ide' ? '' : 'hidden'}`}>
+              <ThistleIdePage
+                isActive={activeTab === 'ide'}
+                activeModel={activeModel}
+                apiKey={chatApiKey}
+                workspaceDir={workspaceDir}
+              />
+            </div>
+          )}
+
           <div className={`flex min-w-0 flex-1 overflow-hidden ${activeTab === 'files' ? '' : 'hidden'}`}>
             <FilesPage
               projectFolder={workspaceDir}
@@ -357,6 +379,10 @@ export default function App() {
 
           <div className={`flex min-w-0 flex-1 overflow-hidden ${activeTab === 'mascot' ? '' : 'hidden'}`}>
             <MascotPage />
+          </div>
+
+          <div className={`flex min-w-0 flex-1 overflow-hidden ${activeTab === 'mini' ? '' : 'hidden'}`}>
+            <ThistleMiniPage isActive={activeTab === 'mini'} />
           </div>
 
           <div className={`flex min-w-0 flex-1 overflow-hidden ${activeTab === 'settings' ? '' : 'hidden'}`}>

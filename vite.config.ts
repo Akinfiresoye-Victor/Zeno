@@ -15,6 +15,12 @@ export default defineConfig(() => {
     build: {
       outDir: 'dist',
       emptyOutDir: false,
+      rollupOptions: {
+        input: {
+          main: path.resolve(__dirname, 'index.html'),
+          mini: path.resolve(__dirname, 'mini.html'),
+        },
+      },
     },
     server: {
       hmr: process.env.DISABLE_HMR !== 'true',

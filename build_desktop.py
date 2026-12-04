@@ -150,8 +150,34 @@ def update_desktop_shortcut(exe_path: Path, icon_path: Path) -> None:
         print(f"[-] Could not update desktop shortcut: {err}")
 
 
+def build_mini_executable() -> int:
+    """Optional standalone build target for ThistleMini (`python build_desktop.py --mini`)."""
+    os_name = platform.system().lower()
+    mini_script = BASE_DIR / "mini_main.py"
+    dist_web = BASE_DIR / "dist"
+    if not mini_script.is_file() or not (dist_web / "mini.html").is_file():
+        print("[-] Missing mini_main.py or dist/mini.html. Run `npm run build` first.")
+        return 1
+    data_sep = ";" if os_name == "windows" else ":"
+    icon_file = BASE_DIR / "zeno_icon.ico"
+    py_exe = str(BASE_DIR / ".venv" / "Scripts" / "python.exe") if (BASE_DIR / ".venv" / "Scripts" / "python.exe").is_file() else sys.executable
+    cmd = [
+        py_exe, "-m", "PyInstaller", "--name=ThistleMini", f"--specpath={BASE_DIR / 'build'}",
+        "--noconfirm", "--clean", "--onedir", "--windowed", "--collect-all=webview",
+        "--collect-all=pystray", "--copy-metadata=pywebview",
+        f"--add-data={dist_web / 'mini.html'}{data_sep}dist",
+        f"--add-data={dist_web / 'assets'}{data_sep}dist/assets",
+    ]
+    if icon_file.exists():
+        cmd.extend([f"--icon={icon_file}", f"--add-data={icon_file}{data_sep}."])
+    cmd.append(str(mini_script))
+    return subprocess.run(cmd, cwd=BASE_DIR).returncode
+
+
 if __name__ == "__main__":
     if check_requirements():
+        if "--mini" in sys.argv[1:]:
+            sys.exit(build_mini_executable())
         sys.exit(build_executable())
     else:
         print("[-] Please install PyInstaller and try again.")

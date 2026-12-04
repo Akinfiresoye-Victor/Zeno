@@ -2,7 +2,32 @@
  * Unified Type Definitions for Zeno Desktop AI Assistant
  */
 
-export type NavigationTab = 'assistant' | 'files' | 'tools' | 'memory' | 'mascot' | 'settings';
+export type NavigationTab = 'assistant' | 'ide' | 'files' | 'tools' | 'memory' | 'mascot' | 'mini' | 'settings';
+
+export interface IdeTreeNode {
+  name: string;
+  path: string;
+  relative_path: string;
+  is_directory: boolean;
+  ext: string;
+  runnable: boolean;
+  children?: IdeTreeNode[];
+}
+
+export interface ZenoWorkspaceFolder {
+  name: string;
+  path: string;
+  modified_at: number;
+  item_count: number;
+}
+
+export interface ZenoWorkspaceFileEntry {
+  name: string;
+  path: string;
+  ext: string;
+  size_bytes: number;
+  runnable: boolean;
+}
 
 export type ThinkingLevel = 'Auto' | 'Basic' | 'Medium' | 'Expert';
 

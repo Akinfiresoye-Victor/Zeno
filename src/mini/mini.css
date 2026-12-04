@@ -1,0 +1,45 @@
+@import "../index.css";
+
+html,
+body,
+#mini-root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  user-select: none;
+}
+
+html.mini-buddy-mode,
+html.mini-buddy-mode body,
+html.mini-buddy-mode #mini-root {
+  background: transparent !important;
+}
+
+.mini-bar-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  overflow: hidden;
+  position: relative;
+}
+
+:root[data-lite="true"] *,
+:root[data-lite="true"] *::before,
+:root[data-lite="true"] *::after {
+  animation-duration: 0.001ms !important;
+  transition-duration: 0.001ms !important;
+}
+
+.mini-scroll {
+  overflow-y: auto;
+  scrollbar-width: thin;
+}

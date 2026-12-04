@@ -1,6 +1,7 @@
 import React from 'react';
 import { NavigationTab } from '../../types';
 import { setTheme, THEMES, Theme, useTheme } from '../../ui/theme';
+import { usePerformanceMode } from '../../ui/lite';
 import { mascotBus } from '../../mascot/bus';
 
 const css = `
@@ -27,10 +28,12 @@ const Icon: React.FC<{ d: string }> = ({ d }) => (
 
 const NAV: { id: NavigationTab; label: string; d: string }[] = [
   { id: 'assistant', label: 'Chat', d: 'M3 4h14v10H9l-4 3v-3H3z' },
+  { id: 'ide', label: 'IDE', d: 'M7 6L3 10l4 4M13 6l4 4-4 4M11 4l-2 12' },
   { id: 'files', label: 'Files', d: 'M3 4h5l2 2h7v10H3z' },
   { id: 'tools', label: 'Tools', d: 'M14.5 3.5a3.5 3.5 0 0 0-4.4 4.4L4.2 13.8a1.5 1.5 0 0 0 2.1 2.1l5.9-5.9a3.5 3.5 0 0 0 4.4-4.4l-2 2-2.1-2.1 2-2z' },
   { id: 'memory', label: 'Memory', d: 'M5 3h10v14l-5-4-5 4z' },
   { id: 'mascot', label: 'Mascot', d: 'M10 3l2 3h3l-1 3v4l-2 1v3H8v-3l-2-1V9L5 6h3z' },
+  { id: 'mini', label: 'Mini', d: 'M11 2L5 11h5l-1 7 6-9h-5z' },
   { id: 'settings', label: 'Settings', d: 'M3 6h8M15 6h2M11 4h4v4h-4zM3 14h2M9 14h8M5 12h4v4H5z' },
 ];
 
@@ -53,6 +56,8 @@ const Mark: React.FC = () => (
 
 export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onSelectTab }) => {
   const theme = useTheme();
+  const perfMode = usePerformanceMode();
+  const isIdeDisabled = perfMode === 'low';
   const currentIdx = THEMES.findIndex((t) => t.id === theme);
   const nextTheme = THEMES[(currentIdx + 1) % THEMES.length];
 
@@ -63,18 +68,25 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onSelectTab }) => {
         <Mark />
       </div>
       <nav className="rail-nav" aria-label="Main">
-        {NAV.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className="rail-item"
-            aria-current={activeTab === item.id ? 'page' : undefined}
-            onClick={() => onSelectTab(item.id)}
-          >
-            <Icon d={item.d} />
-            <span>{item.label}</span>
-          </button>
-        ))}
+        {NAV.map((item) => {
+          const disabled = item.id === 'ide' && isIdeDisabled;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              disabled={disabled}
+              title={disabled ? 'Thistle IDE is disabled in Low performance mode (Settings)' : item.label}
+              className={`rail-item ${disabled ? 'opacity-35 cursor-not-allowed' : ''}`}
+              aria-current={activeTab === item.id ? 'page' : undefined}
+              onClick={() => {
+                if (!disabled) onSelectTab(item.id);
+              }}
+            >
+              <Icon d={item.d} />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
       </nav>
       <button
         type="button"

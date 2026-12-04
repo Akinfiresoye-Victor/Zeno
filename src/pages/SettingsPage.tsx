@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { ApiKeySlot } from '../types';
 import { api } from '../services/api';
 import { setTheme as applyGlobalTheme, THEMES, useTheme, Theme } from '../ui/theme';
-import { setLiteMode, useLiteMode } from '../ui/lite';
+import { PERFORMANCE_MODES, PerformanceMode, setPerformanceMode, usePerformanceMode } from '../ui/lite';
 import { mascotBus } from '../mascot/bus';
 import './settings.css';
 
@@ -49,7 +49,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [permissionsLoaded, setPermissionsLoaded] = useState(false);
   const [pendingPermission, setPendingPermission] = useState<string | null>(null);
   const theme = useTheme();
-  const liteMode = useLiteMode();
+  const perfMode = usePerformanceMode();
   const [permissions, setPermissions] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(PERMISSION_DEFINITIONS.map((p) => [p.id, p.defaultAllowed]))
   );
@@ -235,34 +235,27 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   ))}
                 </div>
               </div>
-              <ul className="set-list" style={{ marginTop: 16 }}>
-                <li className="set-row">
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={liteMode}
-                    className="set-perm"
-                    onClick={() => {
-                      const next = !liteMode;
-                      setLiteMode(next);
-                      mascotBus.emit({ type: 'lite_toggled', enabled: next });
-                    }}
-                  >
-                    <span>
-                      <span className="set-perm-title">Enable ZenoThistle Lite</span>
-                      <span className="set-help">
-                        Cuts animations and transitions, reduces background polling, and frees memory so ZenoThistle runs lighter with less RAM.
-                      </span>
-                    </span>
-                    <span className="set-perm-state">
-                      {liteMode ? 'On' : 'Off'}
-                      <span className={`set-switch${liteMode ? ' is-on' : ''}`} aria-hidden="true">
-                        <span />
-                      </span>
-                    </span>
-                  </button>
-                </li>
-              </ul>
+              <div className="set-field" style={{ marginTop: 16 }}>
+                <span className="set-label" id="set-perf">Performance mode</span>
+                <div className="set-segmented" role="group" aria-labelledby="set-perf">
+                  {PERFORMANCE_MODES.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      aria-pressed={perfMode === m.id}
+                      onClick={() => {
+                        setPerformanceMode(m.id);
+                        mascotBus.emit({ type: 'lite_toggled', enabled: m.id !== 'high' });
+                      }}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="set-help" style={{ marginTop: 8 }}>
+                  {PERFORMANCE_MODES.find((m) => m.id === perfMode)?.description}
+                </p>
+              </div>
               <div className="set-safety-note" aria-labelledby="set-safety">
                 <h3 id="set-safety">Orchid safety checks</h3>
                 <p className="set-help">

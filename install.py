@@ -183,6 +183,13 @@ def main() -> int:
     want_shortcut = input("\nCreate a Desktop shortcut for ZenoThistle? [Y/n]: ").strip().lower()
     make_shortcut = want_shortcut in ("", "y", "yes")
 
+    want_mini = input("Install ThistleMini background sidekick add-on as well? [Y/n]: ").strip().lower()
+    install_mini = want_mini in ("", "y", "yes")
+    mini_autostart = False
+    if install_mini:
+        want_auto = input("Start ThistleMini automatically when Windows powers up? [y/N]: ").strip().lower()
+        mini_autostart = want_auto in ("y", "yes")
+
     os_name = platform.system().lower()
     data_sep = ";" if os_name == "windows" else ":"
     icon_file = BASE_DIR / "zeno_icon.ico"
@@ -234,6 +241,32 @@ def main() -> int:
         cmd.append(str(main_script))
         subprocess.run(cmd, cwd=BASE_DIR, check=True)
 
+        if install_mini:
+            print(f"[2b/3] Packaging ThistleMini add-on into {app_dir / 'ThistleMini'} ...")
+            mini_script = BASE_DIR / "mini_main.py"
+            mini_cmd = [
+                sys.executable,
+                "-m",
+                "PyInstaller",
+                "--name=ThistleMini",
+                f"--distpath={app_dir}",
+                f"--workpath={tmp / 'work_mini'}",
+                f"--specpath={tmp / 'spec_mini'}",
+                "--noconfirm",
+                "--clean",
+                "--onedir",
+                "--windowed",
+                "--collect-all=webview",
+                "--collect-all=pystray",
+                "--copy-metadata=pywebview",
+                f"--add-data={web_dist / 'mini.html'}{data_sep}dist",
+                f"--add-data={web_dist / 'assets'}{data_sep}dist/assets",
+            ]
+            if icon_file.exists():
+                mini_cmd.extend([f"--icon={icon_file}", f"--add-data={icon_file}{data_sep}."])
+            mini_cmd.append(str(mini_script))
+            subprocess.run(mini_cmd, cwd=BASE_DIR, check=True)
+
     # Copy icon into the installed folder
     installed_icon = app_dir / "zeno_icon.ico"
     if icon_file.exists() and app_dir.is_dir():
@@ -243,6 +276,17 @@ def main() -> int:
     exe_path = app_dir / ("ZenoThistle.exe" if os_name == "windows" else "ZenoThistle")
     if make_shortcut and os_name == "windows" and exe_path.exists():
         create_desktop_shortcut(exe_path, installed_icon)
+
+    if install_mini:
+        mini_exe = app_dir / "ThistleMini" / ("ThistleMini.exe" if os_name == "windows" else "ThistleMini")
+        if mini_autostart and os_name == "windows" and mini_exe.exists():
+            try:
+                from zeno.mini.settings_mini import save_mini_settings, set_start_with_windows
+                set_start_with_windows(True, exe_override=mini_exe)
+                save_mini_settings({"start_with_windows": True})
+                print("[+] Registered ThistleMini to start on Windows power up.")
+            except Exception as exc:
+                print(f"[-] Warning: Could not register ThistleMini startup: {exc}")
 
     print("\n==========================================")
     print("   ZenoThistle Installed Successfully!    ")

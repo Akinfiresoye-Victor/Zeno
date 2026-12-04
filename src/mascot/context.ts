@@ -42,6 +42,13 @@ const PAGE_QUIPS: Record<NavigationTab, string[]> = {
     'Need a second pair of tiny pixel eyes on that?',
     'Standing by on chat duty. Bloom status: fluffy.',
   ],
+  ide: [
+    'Thistle Editor is open! Let us write some clean code.',
+    'Remember: Ctrl+S saves, and Test wakes up ZenoGladiolus!',
+    'Manual terminal commands run straight through—no Orchid fuss.',
+    'I am watching your syntax from the toolbar.',
+    'Click Play on any runnable file to see it go!',
+  ],
   files: [
     'So many neat folders! Do not mind me poking around.',
     'Looking for a file? I promise I did not eat it.',
@@ -91,6 +98,12 @@ const PAGE_QUIPS: Record<NavigationTab, string[]> = {
     'Click the state buttons—I will strike a pose!',
     'Thanks for customizing me! I am Bud, your pixel pal.',
     'Wait, can we try the sunglasses? Please?',
+  ],
+  mini: [
+    'Thistle Mini is ready for a quick task!',
+    'A tiny helper for your everyday errands.',
+    'Need a hand? Send Mini a quick request.',
+    'Small window, big helpful energy.',
   ],
 };
 

@@ -617,4 +617,214 @@ export const api = {
       return true;
     },
   },
+
+  // --------------------------------------------------------------------------
+  // Thistle IDE / Thistle Editor
+  // --------------------------------------------------------------------------
+  ide: {
+    async listZenoWorkspaceFolders(): Promise<{ name: string; path: string; modified_at: number; item_count: number }[]> {
+      const bridged = await callBridge('ide_list_zeno_workspace_folders');
+      if (Array.isArray(bridged)) return bridged;
+      return [];
+    },
+
+    async listZenoWorkspaceEntries(): Promise<{
+      root: string;
+      folders: { name: string; path: string; modified_at: number; item_count: number }[];
+      files: { name: string; path: string; ext: string; size_bytes: number; runnable: boolean }[];
+    }> {
+      const bridged = await callBridge('ide_list_zeno_workspace_entries');
+      if (bridged && Array.isArray(bridged.folders)) return bridged;
+      return { root: '', folders: [], files: [] };
+    },
+
+    async getAgentProgress(): Promise<{
+      running: boolean;
+      events: string[];
+      touched_files: string[];
+    }> {
+      const bridged = await callBridge('ide_get_agent_progress');
+      if (bridged) return bridged;
+      return { running: false, events: [], touched_files: [] };
+    },
+
+    async listTree(projectFolder: string): Promise<{ ok: boolean; root?: string; name?: string; nodes?: any[]; error?: string }> {
+      const bridged = await callBridge('ide_list_tree', { project_folder: projectFolder });
+      if (bridged) return bridged;
+      return { ok: false, nodes: [], error: 'Bridge not available' };
+    },
+
+    async pickFolder(directory?: string): Promise<{ ok: boolean; path?: string; cancelled?: boolean; error?: string }> {
+      const bridged = await callBridge('ide_pick_folder', { directory });
+      if (bridged) return bridged;
+      return { ok: false, error: 'Native folder picker is only available in desktop mode.' };
+    },
+
+    async pickFile(directory?: string): Promise<{ ok: boolean; path?: string; parent?: string; cancelled?: boolean; error?: string }> {
+      const bridged = await callBridge('ide_pick_file', { directory });
+      if (bridged) return bridged;
+      return { ok: false, error: 'Native file picker is only available in desktop mode.' };
+    },
+
+    async runFile(filePath: string, projectFolder?: string): Promise<{
+      ok: boolean;
+      command?: string;
+      cwd?: string;
+      stdout?: string;
+      stderr?: string;
+      exit_code?: number;
+      timed_out?: boolean;
+      duration_ms?: number;
+      error?: string;
+    }> {
+      const bridged = await callBridge('ide_run_file', {
+        file_path: filePath,
+        project_folder: projectFolder,
+      });
+      if (bridged) return bridged;
+      return { ok: false, error: 'Bridge not available' };
+    },
+
+    async runTerminalCommand(command: string, cwd?: string): Promise<{
+      ok: boolean;
+      stdout?: string;
+      stderr?: string;
+      exit_code?: number;
+      cwd?: string;
+      duration_ms?: number;
+      error?: string;
+    }> {
+      const bridged = await callBridge('ide_run_terminal_command', { command, cwd });
+      if (bridged) return bridged;
+      return { ok: false, error: 'Bridge not available' };
+    },
+
+    async gladiolusTest(payload: {
+      projectFolder?: string;
+      filePath?: string;
+      model: string;
+      customApiKey?: string;
+    }): Promise<{
+      ok: boolean;
+      passed: boolean;
+      used_ai?: boolean;
+      summary?: string;
+      test_file_path?: string;
+      test_file_name?: string;
+      test_code?: string;
+      output?: string;
+      exit_code?: number;
+      duration_ms?: number;
+      issues?: string[];
+      error?: string;
+    }> {
+      const bridged = await callBridge('ide_gladiolus_test', {
+        project_folder: payload.projectFolder,
+        file_path: payload.filePath,
+        model: payload.model,
+        customApiKey: payload.customApiKey,
+      });
+      if (bridged) return bridged;
+      return { ok: false, passed: false, error: 'Bridge not available' };
+    },
+
+    async aiEdit(payload: {
+      message: string;
+      history: { role: string; content: string }[];
+      projectFolder?: string;
+      activeFile?: string;
+      activeContent?: string;
+      model: string;
+      customApiKey?: string;
+    }): Promise<{
+      reply: string;
+      inputTokens?: number;
+      outputTokens?: number;
+      toolsUsed?: string[];
+      touchedFiles?: string[];
+      undoSnapshots?: { path: string; existed: boolean; previous_content: string | null }[];
+      verified?: boolean;
+      verificationSummary?: string;
+      orchidChecked?: boolean;
+      stopped?: boolean;
+      error?: string;
+    }> {
+      const bridged = await callBridge('ide_ai_edit', {
+        message: payload.message,
+        history: payload.history,
+        project_folder: payload.projectFolder,
+        active_file: payload.activeFile,
+        active_content: payload.activeContent,
+        model: payload.model,
+        customApiKey: payload.customApiKey,
+      });
+      if (bridged) return bridged;
+      return { reply: 'Bridge not available.', error: 'BRIDGE_UNAVAILABLE' };
+    },
+
+    async undoEdit(
+      snapshots: { path: string; existed: boolean; previous_content: string | null }[],
+      projectFolder?: string,
+    ): Promise<{ ok: boolean; restored?: string[]; deleted?: string[]; errors?: string[]; error?: string }> {
+      const bridged = await callBridge('ide_undo_edit', {
+        snapshots,
+        project_folder: projectFolder,
+      });
+      if (bridged) return bridged;
+      return { ok: false, error: 'Bridge not available' };
+    },
+
+    async terminalStart(command: string, cwd?: string): Promise<{
+      ok: boolean;
+      immediate?: boolean;
+      session_id?: string;
+      output?: string;
+      exit_code?: number;
+      cwd?: string;
+      error?: string;
+    }> {
+      const bridged = await callBridge('ide_terminal_start', { command, cwd });
+      if (bridged) return bridged;
+      return { ok: false, immediate: true, output: 'Bridge not available\n', exit_code: -1 };
+    },
+
+    async runFileInteractive(filePath: string, projectFolder?: string): Promise<{
+      ok: boolean;
+      session_id?: string;
+      command?: string;
+      cwd?: string;
+      error?: string;
+    }> {
+      const bridged = await callBridge('ide_run_file_interactive', {
+        file_path: filePath,
+        project_folder: projectFolder,
+      });
+      if (bridged) return bridged;
+      return { ok: false, error: 'Bridge not available' };
+    },
+
+    async terminalPoll(sessionId: string): Promise<{
+      ok: boolean;
+      running: boolean;
+      output: string;
+      exit_code: number | null;
+      cwd?: string;
+    }> {
+      const bridged = await callBridge('ide_terminal_poll', { session_id: sessionId });
+      if (bridged) return bridged;
+      return { ok: false, running: false, output: '', exit_code: -1 };
+    },
+
+    async terminalInput(sessionId: string, text: string): Promise<{ ok: boolean; error?: string }> {
+      const bridged = await callBridge('ide_terminal_input', { session_id: sessionId, text });
+      if (bridged) return bridged;
+      return { ok: false, error: 'Bridge not available' };
+    },
+
+    async terminalInterrupt(sessionId: string): Promise<{ ok: boolean; stopped?: boolean; error?: string }> {
+      const bridged = await callBridge('ide_terminal_interrupt', { session_id: sessionId });
+      if (bridged) return bridged;
+      return { ok: false, error: 'Bridge not available' };
+    },
+  },
 };

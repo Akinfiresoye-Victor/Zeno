@@ -47,14 +47,20 @@ from zeno.settings import (
     MAX_STEPS,
     ORCHID_SYSTEM_PROMPT,
     SUPPORTED_MODELS,
+    load_env_cached,
 )
-from zeno.tools import ALL_TOOLS, TOOL_CATEGORIES, TOOL_REGISTRY
+from zeno.tools import (
+    AGENTIC_TOOLS,
+    ALL_TOOLS,
+    TOOL_CATEGORIES,
+    TOOL_REGISTRY,
+)
 from zeno.memory import format_memory_for_prompt
 
 # Use the authoritative Orchid system prompt from settings
 SYSTEM_PROMPT = ORCHID_SYSTEM_PROMPT
 
-load_dotenv(dotenv_path=ENV_FILE_PATH)
+load_env_cached()
 
 
 class AgentTaskCancelled(Exception):
@@ -91,6 +97,9 @@ class ZenoAgent:
         self.thinking_level = DEFAULT_THINKING_LEVEL
         self.auto_switch_enabled = True
         self.auto_approve_safe = AUTO_APPROVE_SAFE_CODE
+        self.tools_used: list[str] = []
+        self.touched_files: list[str] = []
+        self.last_verification: Optional[dict[str, Any]] = None
 
         self.history: list[dict[str, Any]] = []
 
@@ -101,7 +110,7 @@ class ZenoAgent:
         return self._stop_event.is_set()
 
     def _get_api_key(self, provider: str = "gemini") -> str:
-        load_dotenv(dotenv_path=ENV_FILE_PATH, override=True)
+        load_env_cached()
         if provider == "gemini":
             return os.getenv("GEMINI_API_KEY", "").strip()
         elif provider == "openrouter":
@@ -202,14 +211,36 @@ class ZenoAgent:
         messages_history: list[dict[str, Any]],
         original_user_prompt: str,
         is_agentic_mode: bool = False,
+        tool_catalog: Optional[list[Callable[..., Any]]] = None,
+        agentic_instructions: str = "",
+        max_steps: Optional[int] = None,
+        max_output_tokens: Optional[int] = None,
+        extra_user_parts: Optional[list[dict[str, Any]]] = None,
+        mentality: str = "Medium",
+        allow_tool_discovery: bool = False,
     ) -> tuple[str, int, int]:
+        self.tools_used = []
+        self.touched_files = []
+        self.last_verification = None
+        self._dynamic_tools: dict[str, Callable[..., Any]] = {}
+        verification_retried = False
         try:
             from google import genai
             from google.genai import types
         except ImportError:
+            if is_agentic_mode:
+                raise RuntimeError(
+                    "Agent mode requires the Google GenAI SDK for tool execution."
+                )
             return self._run_gemini_rest_loop(model_name, api_key, messages_history, original_user_prompt)
 
-        client = genai.Client(api_key=api_key)
+        if hasattr(types, "HttpOptions"):
+            client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=90_000))
+        else:
+            client = genai.Client(api_key=api_key)
+        step_limit = max_steps if max_steps is not None else MAX_STEPS
+        output_limit = max_output_tokens or MAX_OUTPUT_TOKENS
+        limit_reached = False
 
         # Build contents with strict alternation enforcement.
         # Gemini SDK requires: alternating user/model turns, no consecutive same-role,
@@ -254,6 +285,22 @@ class ZenoAgent:
             for role, text in merged
         ]
 
+        # Attach multimodal image parts (if any) to the final user turn
+        if extra_user_parts and contents:
+            for item in extra_user_parts:
+                raw_b64 = item.get("data", "")
+                mime = item.get("mime_type", "image/png")
+                if raw_b64:
+                    try:
+                        contents[-1].parts.append(
+                            types.Part.from_bytes(
+                                data=base64.b64decode(raw_b64),
+                                mime_type=mime,
+                            )
+                        )
+                    except Exception:
+                        pass
+
         # Safety: ensure contents is never empty
         if not contents:
             contents = [
@@ -276,7 +323,28 @@ class ZenoAgent:
             except Exception:
                 pass
 
-        while step_count < MAX_STEPS:
+        active_tools: list[Callable[..., Any]] = list(
+            tool_catalog
+            if tool_catalog is not None
+            else AGENTIC_TOOLS if is_agentic_mode else ALL_TOOLS
+        )
+        if allow_tool_discovery:
+            from zeno.tools.router import make_discover_tools_fn
+
+            def _unlock_tools(new_funcs: list[Callable[..., Any]]) -> None:
+                existing_names = {f.__name__ for f in active_tools}
+                for fn in new_funcs:
+                    self._dynamic_tools[fn.__name__] = fn
+                    if fn.__name__ not in existing_names:
+                        active_tools.append(fn)
+                        existing_names.add(fn.__name__)
+
+            discover_fn = make_discover_tools_fn(on_unlock=_unlock_tools)
+            self._dynamic_tools["discover_tools"] = discover_fn
+            if all(f.__name__ != "discover_tools" for f in active_tools):
+                active_tools.append(discover_fn)
+
+        while True:
             if self.is_stopped():
                 raise AgentTaskCancelled()
 
@@ -289,33 +357,30 @@ class ZenoAgent:
 
             memory_block = format_memory_for_prompt()
             sys_inst = f"{SYSTEM_PROMPT}{memory_block}"
-            if is_agentic_mode:
-                sys_inst = (
-                    f"{SYSTEM_PROMPT}{memory_block}\n\n"
-                    "CRITICAL AGENTIC MODE — You are Zeno Bud, the autonomous Agent Worker executing "
-                    "tasks under the vigilant supervision of Zeno Orchid (the AI safety guard). "
-                    "You MUST actively complete the user's task by invoking tools. "
-                    "When asked to create, build, or write code, applications, or files, you MUST "
-                    "invoke tools such as write_file to save actual files to disk, "
-                    "create_project_workspace to create directories, and run_python if needed. "
-                    "Do NOT merely provide code in text or claim you did it without tool executions. "
-                    "You have access to: shell_run, git_status, git_diff, git_commit, run_tests, "
-                    "lint_run, security_scan, server_start, server_stop, server_logs, watch_start, "
-                    "watch_stop, schedule_task, sandbox_run, pip_install, job_submit, job_status, "
-                    "job_cancel, report_write, download_file, open_in_explorer, read_file_as_base64. "
-                    "Every action you take is audited by Zeno Orchid. If Zeno Orchid vetoes an action, "
-                    "adjust your strategy immediately and try an alternative approach. "
-                    "When you take a screenshot, read it carefully and describe what you see. "
-                    "For EPHEMERAL tasks (alarm, arrange files, etc.): write temporary code, run it, "
-                    "verify success, then delete the temporary file — do NOT present the code as output. "
-                    "All files must be saved inside the current session workspace only. "
-                    "Execute all necessary tool calls now."
+            if limit_reached:
+                sys_inst += (
+                    "\n\nThe tool-action budget for this request has been reached. "
+                    "Do not request or claim further tool actions. Summarize only the "
+                    "verified results and clearly state any unfinished work."
                 )
+            if is_agentic_mode:
+                if agentic_instructions:
+                    sys_inst += f"\n\n{agentic_instructions}"
+                else:
+                    sys_inst += (
+                        "\n\n"
+                        "CRITICAL AGENTIC MODE — You are Zeno Bud, the autonomous Agent Worker "
+                        "executing tasks under the vigilant supervision of Zeno Orchid (the AI "
+                        "safety guard). You MUST actively complete the user's task by invoking "
+                        "tools and must not claim success without tool results. All files must "
+                        "be saved inside the current session workspace. Every action is audited "
+                        "by Zeno Orchid; if it vetoes an action, try a safe alternative."
+                    )
 
             config = types.GenerateContentConfig(
                 system_instruction=sys_inst,
-                tools=ALL_TOOLS,
-                max_output_tokens=MAX_OUTPUT_TOKENS,
+                tools=[] if limit_reached else active_tools,
+                max_output_tokens=output_limit,
                 temperature=0.7,
                 thinking_config=thinking_config,
                 automatic_function_calling=afc_config or {"disable": True},
@@ -339,19 +404,27 @@ class ZenoAgent:
                 except Exception as sdk_err:
                     last_sdk_exc = sdk_err
                     err_lower = str(sdk_err).lower()
-                    if any(x in err_lower for x in ["503", "unavailable", "high demand", "404", "not found", "overloaded", "429"]):
+                    if config.thinking_config is not None and (
+                        "thinking" in err_lower or "thinking_level" in err_lower
+                    ):
+                        # Model does not support ThinkingConfig; strip it and retry same model immediately
+                        thinking_config = None
+                        config.thinking_config = None
+                        candidate_index -= 1
+                        continue
+                    if self.is_stopped():
+                        raise AgentTaskCancelled()
+                    if any(x in err_lower for x in ["503", "504", "deadline", "unavailable", "high demand", "404", "not found", "overloaded", "429", "10054", "connection reset", "forcibly closed", "readerror", "timeout", "timed out"]):
                         if not gemini_candidates[1:]:
-                            try:
-                                supported_models = list_supported_gemini_models(client)
-                            except Exception as list_exc:
-                                logging.warning("Unable to list Gemini models for fallback: %s", list_exc)
-                                supported_models = []
-                            for fallback_model in supported_models + [
-                                "gemini-2.5-flash",
-                                "gemini-2.5-flash-lite",
+                            for fallback_model in [
+                                "gemini-3.5-flash-lite",
+                                "gemini-3.8-flash",
+                                "gemini-3.6-flash",
                             ]:
-                                if fallback_model not in gemini_candidates:
+                                if fallback_model not in gemini_candidates and len(gemini_candidates) < 4:
                                     gemini_candidates.append(fallback_model)
+                        if self._stop_event.wait(0.8):
+                            raise AgentTaskCancelled()
                         continue
                     raise sdk_err
 
@@ -373,13 +446,87 @@ class ZenoAgent:
                     ]
 
             if not function_calls:
-                final_text = response.text or ""
+                # Run lightweight Gladiolus verification on any files written/modified
+                if self.touched_files:
+                    try:
+                        from zeno.verification import verify_touched_files
+                        v_res = verify_touched_files(self.touched_files, mentality=mentality)
+                        self.last_verification = v_res
+                        if (
+                            not v_res.get("verified")
+                            and not verification_retried
+                            and not limit_reached
+                            and mentality in ("Medium", "Expert")
+                            and step_count < step_limit
+                        ):
+                            verification_retried = True
+                            issues_text = "\n".join(f"- {iss}" for iss in v_res.get("issues", []))
+                            if (
+                                hasattr(response, "candidates")
+                                and response.candidates
+                                and response.candidates[0].content is not None
+                            ):
+                                contents.append(response.candidates[0].content)
+                            contents.append(
+                                types.Content(
+                                    role="user",
+                                    parts=[
+                                        types.Part.from_text(
+                                            text=(
+                                                "[Gladiolus Verification Alert] Issues were detected in the files you just wrote:\n"
+                                                f"{issues_text}\n"
+                                                "Please fix these issues using your file tools before giving your final answer."
+                                            )
+                                        )
+                                    ],
+                                )
+                            )
+                            continue
+                    except Exception as ver_exc:
+                        logging.warning("Lightweight verification failed: %s", ver_exc)
+
+                final_text = response.text or (
+                    t("status_limit_reached", max_steps=step_limit)
+                    if limit_reached
+                    else ""
+                )
                 return final_text, total_input_tokens, total_output_tokens
 
-            if hasattr(response, "candidates") and response.candidates:
+            if limit_reached:
+                final_text = response.text or (
+                    t("status_limit_reached", max_steps=step_limit)
+                    + " Some work may remain unfinished."
+                )
+                return final_text, total_input_tokens, total_output_tokens
+
+            if (
+                hasattr(response, "candidates")
+                and response.candidates
+                and response.candidates[0].content is not None
+            ):
                 contents.append(response.candidates[0].content)
 
             for idx, call in enumerate(function_calls):
+                if step_count >= step_limit:
+                    limit_reached = True
+                    tool_name = getattr(call, "name", str(call))
+                    contents.append(
+                        types.Content(
+                            role="user",
+                            parts=[
+                                types.Part.from_function_response(
+                                    name=tool_name,
+                                    response={
+                                        "result": (
+                                            f"Tool '{tool_name}' was not executed because "
+                                            f"the {step_limit}-action budget was reached."
+                                        )
+                                    },
+                                )
+                            ],
+                        )
+                    )
+                    continue
                 step_count += 1
                 if self.is_stopped():
                     raise AgentTaskCancelled()
@@ -438,10 +585,8 @@ class ZenoAgent:
                     )
                 )
 
-                if step_count >= MAX_STEPS:
-                    break
-
-        return t("status_limit_reached"), total_input_tokens, total_output_tokens
+            if step_count >= step_limit:
+                limit_reached = True
 
     def _execute_single_tool(
         self,
@@ -449,6 +594,7 @@ class ZenoAgent:
         tool_args: dict[str, Any],
         original_user_prompt: str,
     ) -> tuple[Any, str]:
+        self.tools_used.append(tool_name)
         category = TOOL_CATEGORIES.get(tool_name, "system_read")
 
         # 1. Permission check
@@ -468,9 +614,8 @@ class ZenoAgent:
         try:
             from zeno.safety.observer import audit_action_with_observer
             verdict, veto_reason = audit_action_with_observer(
-                action_type=tool_name,
-                action_payload=tool_args,
-                context=original_user_prompt,
+                tool_name=tool_name,
+                tool_args=tool_args,
             )
             if verdict == "BLOCK":
                 result = f"Blocked by Zeno Orchid: {veto_reason}"
@@ -498,7 +643,7 @@ class ZenoAgent:
                     self.on_tool_used(f"Safety Check: {safety_reason}")
                 return result, summary
 
-        func = TOOL_REGISTRY.get(tool_name)
+        func = getattr(self, "_dynamic_tools", {}).get(tool_name) or TOOL_REGISTRY.get(tool_name)
         if not func:
             result = f"Error: Tool '{tool_name}' is not registered."
             summary = "tool not found"
@@ -510,13 +655,31 @@ class ZenoAgent:
                 from zeno.tools.file_tools import set_active_confirm_callback
                 set_active_confirm_callback(self.confirm_dialog_callback)
 
+            from zeno.tools.zai_bridge import set_zai_approval_callback
+            set_zai_approval_callback(self.confirm_dialog_callback or self.permission_dialog_callback)
+
             res = func(**tool_args)
             result = res
             summary = self._summarize_result(tool_name, res)
+            if tool_name in ("write_file", "append_file", "create_document", "create_presentation"):
+                target_p = tool_args.get("path") or tool_args.get("file_path") or tool_args.get("filename")
+                if target_p:
+                    from zeno.tools.file_tools import get_active_project_dir
+                    p_obj = Path(str(target_p))
+                    if not p_obj.is_absolute():
+                        active_dir = get_active_project_dir()
+                        if active_dir:
+                            p_obj = active_dir / p_obj
+                    self.touched_files.append(str(p_obj))
         except Exception as exc:
             result = f"Error executing {tool_name}: {exc}"
             summary = f"failed: {exc}"
         finally:
+            try:
+                from zeno.tools.zai_bridge import set_zai_approval_callback
+                set_zai_approval_callback(None)
+            except Exception:
+                pass
             if tool_name in ("write_file", "append_file"):
                 from zeno.tools.file_tools import set_active_confirm_callback
                 set_active_confirm_callback(None)
@@ -538,6 +701,11 @@ class ZenoAgent:
         elif tool_name == "create_document":
             p = Path(str(result))
             return f"created {p.name}"
+        elif tool_name == "create_presentation":
+            p = Path(str(result))
+            return f"created presentation {p.name}"
+        elif tool_name == "create_folder" and isinstance(result, dict):
+            return f"created folder {result.get('path', '')}"
         elif tool_name == "create_project_workspace" and isinstance(result, dict):
             return f"initialized workspace for {result.get('project_name')}"
         elif tool_name == "organize_documents" and isinstance(result, dict):

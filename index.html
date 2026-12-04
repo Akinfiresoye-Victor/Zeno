@@ -1,22 +1,262 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Zeno Desktop AI Assistant</title>
-    <meta name="description" content="Native desktop AI assistant built in Python and pywebview with system tools, screen capture, file operations, multi-provider auto-switching, and interactive desktop studio." />
-    <meta property="og:title" content="Zeno Desktop AI Assistant" />
-    <meta property="og:description" content="Native desktop AI assistant built in Python and pywebview with system tools, screen capture, file operations, multi-provider auto-switching, and interactive desktop studio." />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#000000" />
+    <title>ZenoThistle</title>
+    <meta name="description" content="The Brain behind ZenoBud — orchestrating your custom sub-agents" />
+    <meta property="og:title" content="ZenoThistle" />
+    <meta property="og:description" content="The Brain behind ZenoBud — orchestrating your custom sub-agents" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+
+    <!--
+      Fonts: three families, each with one job.
+        Bricolage Grotesque  display (wordmark, big headings, directive titles)
+        Hanken Grotesk       interface text (chat, buttons, settings)
+        JetBrains Mono       real machine output only (tool logs, code, timestamps)
+      For a desktop app that must work offline, replace these links with
+      @fontsource packages bundled by Vite (see DESIGN_PLAN.md, section 6).
+    -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-    <link rel="icon" type="image/png" href="/zeno_icon.png" />
+    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,200..800&family=Hanken+Grotesk:wght@300..700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+
+    <!-- Favicon: the Z mark on pure black. Replace the PNG/ICO with exports of the same mark. -->
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23000'/%3E%3Cpath d='M20 23h24L20 41h24' fill='none' stroke='%23fff' stroke-width='5'/%3E%3Ccircle cx='46' cy='47' r='4' fill='%23FFC233'/%3E%3Ccircle cx='18' cy='47' r='3' fill='%23C8FF3D'/%3E%3C/svg%3E" />
+    <link rel="alternate icon" type="image/png" href="/zeno_icon.png" />
     <link rel="shortcut icon" href="/zeno_icon.ico" />
+
+    <style>
+      /* ------------------------------------------------------------------
+         ZENO BRAND TOKENS
+         Rule: the interface is pure black and white. Color is a small,
+         rationed accent. There is no blue anywhere in this system.
+         src/index.css should import or repeat these tokens, not redefine them.
+         ------------------------------------------------------------------ */
+      :root {
+        /* Neutrals. Surfaces are white laid over pure black, never a tinted grey. */
+        --black: #000000;
+        --white: #ffffff;
+        --bg: #000000;
+        --text: #ffffff;
+        --text-2: rgba(255, 255, 255, 0.64);
+        --text-3: rgba(255, 255, 255, 0.40);
+        --surface-1: rgba(255, 255, 255, 0.04);
+        --surface-2: rgba(255, 255, 255, 0.07);
+        --surface-3: rgba(255, 255, 255, 0.11);
+        --line: rgba(255, 255, 255, 0.10);
+        --line-strong: rgba(255, 255, 255, 0.22);
+
+        /* The spectrum: four warm-to-bright accents. Used sparingly. */
+        --ember: #ff5a1f;
+        --flare: #ff2e7e;
+        --solar: #ffc233;
+        --acid: #c8ff3d;
+
+        /* Gradients. Builder is warm, Observer is bright, danger is flare. */
+        --grad-brand: linear-gradient(100deg, var(--ember) 0%, var(--flare) 52%, var(--solar) 100%);
+        --grad-builder: linear-gradient(100deg, var(--ember), var(--solar));
+        --grad-observer: linear-gradient(100deg, var(--acid), var(--solar));
+
+        /* Meaning, so components never pick colors by taste. */
+        --ok: var(--acid);
+        --warn: var(--solar);
+        --danger: var(--flare);
+        --live: var(--ember);
+
+        /* Type */
+        --font-display: "Bricolage Grotesque", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+        --font-ui: "Hanken Grotesk", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+        --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
+
+        /* Shape: radii are chosen by role, never one value for everything. */
+        --r-control: 6px;
+        --r-sheet: 14px;
+        --r-pill: 999px;
+
+        /* Spacing scale, 4px base */
+        --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px; --s7: 48px;
+
+        /* Motion */
+        --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+        --t-fast: 120ms;
+        --t-base: 220ms;
+
+        color-scheme: dark;
+      }
+
+      /* Light theme: the same system inverted. Black becomes ink, accents stay. */
+      :root[data-theme="light"] {
+        --bg: #ffffff;
+        --text: #000000;
+        --text-2: rgba(0, 0, 0, 0.64);
+        --text-3: rgba(0, 0, 0, 0.42);
+        --surface-1: rgba(0, 0, 0, 0.035);
+        --surface-2: rgba(0, 0, 0, 0.06);
+        --surface-3: rgba(0, 0, 0, 0.10);
+        --line: rgba(0, 0, 0, 0.10);
+        --line-strong: rgba(0, 0, 0, 0.24);
+        color-scheme: light;
+      }
+
+      :root[data-theme="grey"] {
+        --bg: #2b2d31;
+        --text: #f2f3f5;
+        --text-2: rgba(242, 243, 245, 0.74);
+        --text-3: rgba(242, 243, 245, 0.54);
+        --surface-1: rgba(255, 255, 255, 0.065);
+        --surface-2: rgba(255, 255, 255, 0.11);
+        --surface-3: rgba(255, 255, 255, 0.16);
+        --line: rgba(255, 255, 255, 0.15);
+        --line-strong: rgba(255, 255, 255, 0.28);
+        color-scheme: dark;
+      }
+
+      :root[data-theme="abyss"] {
+        --bg: #061830;
+        --text: #e2efff;
+        --text-2: rgba(203, 224, 255, 0.76);
+        --text-3: rgba(168, 200, 245, 0.56);
+        --surface-1: rgba(56, 189, 248, 0.08);
+        --surface-2: rgba(56, 189, 248, 0.13);
+        --surface-3: rgba(56, 189, 248, 0.20);
+        --line: rgba(125, 211, 252, 0.18);
+        --line-strong: rgba(125, 211, 252, 0.34);
+        color-scheme: dark;
+      }
+
+      /* ------------------------------------------------------------------
+         BASE
+         Background is set here so there is never a white flash before
+         React mounts.
+         ------------------------------------------------------------------ */
+      *, *::before, *::after { box-sizing: border-box; }
+      html, body { height: 100%; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--font-ui);
+        font-size: 14px;
+        line-height: 1.5;
+        -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility;
+      }
+      #root { height: 100%; }
+      ::selection { background: var(--ember); color: #000; }
+      :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+      * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+
+      /* ------------------------------------------------------------------
+         SPLASH
+         One moment, built from the product itself: two agents on two orbits.
+         The warm dot is the Builder, the bright dot is the Observer.
+         The splash lives inside #root, so React replaces it on mount.
+         ------------------------------------------------------------------ */
+      #zeno-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 99999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background: #000;
+        color: #fff;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .zs-mark { width: 132px; height: 132px; display: block; overflow: visible; }
+      .zs-orbit { transform-box: view-box; transform-origin: 60px 60px; }
+      .zs-orbit--outer { animation: zs-turn 4.8s linear infinite; }
+      .zs-orbit--inner { animation: zs-turn 3.1s linear infinite reverse; }
+
+      .zs-word {
+        margin: 28px 0 0;
+        font-family: var(--font-display);
+        font-size: 58px;
+        font-weight: 700;
+        line-height: 1;
+        letter-spacing: -0.035em;
+        font-variation-settings: "wdth" 82, "opsz" 96;
+      }
+      .zs-status {
+        margin: 12px 0 26px;
+        font-size: 13px;
+        color: var(--text-3);
+      }
+      .zs-bar {
+        position: relative;
+        width: 144px;
+        height: 1px;
+        background: rgba(255, 255, 255, 0.12);
+        overflow: hidden;
+      }
+      .zs-bar::after {
+        content: "";
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 42%;
+        background: var(--grad-brand);
+        animation: zs-sweep 1.5s var(--ease) infinite;
+      }
+
+      @keyframes zs-turn  { to { transform: rotate(360deg); } }
+      @keyframes zs-sweep { from { transform: translateX(-100%); } to { transform: translateX(240%); } }
+
+      @media (prefers-reduced-motion: reduce) {
+        .zs-orbit--outer, .zs-orbit--inner, .zs-bar::after { animation: none; }
+        .zs-bar::after { width: 100%; }
+      }
+    </style>
   </head>
+
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div id="zeno-splash" role="status" aria-live="polite" aria-label="Starting ZenoThistle">
+        <svg class="zs-mark" viewBox="0 0 120 120" aria-hidden="true">
+          <defs>
+            <!-- Builder trail: fades in from nothing, ends warm at the head -->
+            <linearGradient id="zs-g-builder" gradientUnits="userSpaceOnUse" x1="112" y1="60" x2="52" y2="112">
+              <stop offset="0" stop-color="#ff5a1f" stop-opacity="0" />
+              <stop offset="0.55" stop-color="#ff2e7e" stop-opacity="0.9" />
+              <stop offset="1" stop-color="#ffc233" />
+            </linearGradient>
+            <!-- Observer trail -->
+            <linearGradient id="zs-g-observer" gradientUnits="userSpaceOnUse" x1="92" y1="60" x2="55" y2="92">
+              <stop offset="0" stop-color="#c8ff3d" stop-opacity="0" />
+              <stop offset="1" stop-color="#c8ff3d" />
+            </linearGradient>
+          </defs>
+
+          <!-- Fixed orbit rails -->
+          <circle cx="60" cy="60" r="52" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1" />
+          <circle cx="60" cy="60" r="32" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1" />
+
+          <!-- Builder: outer orbit, clockwise -->
+          <g class="zs-orbit zs-orbit--outer">
+            <circle cx="60" cy="60" r="52" fill="none" stroke="url(#zs-g-builder)" stroke-width="2" stroke-linecap="round" stroke-dasharray="90 236.7" />
+            <circle cx="51.7" cy="111.3" r="3.5" fill="#ffc233" />
+          </g>
+
+          <!-- Observer: inner orbit, counter-clockwise -->
+          <g class="zs-orbit zs-orbit--inner">
+            <circle cx="60" cy="60" r="32" fill="none" stroke="url(#zs-g-observer)" stroke-width="2" stroke-linecap="round" stroke-dasharray="55 146" />
+            <circle cx="55.3" cy="91.7" r="3" fill="#c8ff3d" />
+          </g>
+
+          <!-- The Z -->
+          <path d="M46 47H74L46 73H74" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="butt" stroke-linejoin="miter" />
+        </svg>
+
+        <div class="zs-word">zenothistle</div>
+        <div class="zs-status">The Brain behind ZenoBud — orchestrating your custom sub-agents</div>
+        <div class="zs-bar"></div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

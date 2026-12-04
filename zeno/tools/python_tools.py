@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 
+from zeno.engine.jobs import get_windows_subprocess_kwargs
 from zeno.settings import (
     MAX_PYTHON_OUTPUT_CHARS,
     PYTHON_EXEC_TIMEOUT_SECONDS,
@@ -61,6 +62,7 @@ def run_python(code: str) -> dict:
             text=True,
             timeout=PYTHON_EXEC_TIMEOUT_SECONDS,
             shell=False,
+            **get_windows_subprocess_kwargs(),
         )
 
         stdout_clean = (proc.stdout or "")[:MAX_PYTHON_OUTPUT_CHARS]

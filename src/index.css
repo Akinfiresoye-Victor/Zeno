@@ -1,230 +1,475 @@
 @import "tailwindcss";
+@import "./legacy-palette.css";
+
+/* =====================================================================
+   ZENO DESIGN SYSTEM
+   Pure black and white, with four rationed accents. No blue.
+   See DESIGN_PLAN.md for the rules behind every value in this file.
+   ===================================================================== */
+
+@theme static {
+  /* Fonts. Display for titles and the user's messages, sans for the
+     interface, mono only for real machine output. */
+  --font-sans: "Hanken Grotesk Variable", "Hanken Grotesk", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-display: "Bricolage Grotesque Variable", "Bricolage Grotesque", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
+
+  /* Radius by role. Panels get none; they are divided by hairlines. */
+  --radius-control: 6px;
+  --radius-sheet: 14px;
+
+  /* Ember: Builder, live state, selection */
+  --color-ember-50: #FFF3ED;
+  --color-ember-100: #FFE4D6;
+  --color-ember-200: #FFC7AB;
+  --color-ember-300: #FF9F73;
+  --color-ember-400: #FF7B45;
+  --color-ember-500: #FF5A1F;
+  --color-ember-600: #E8470E;
+  --color-ember-700: #BF380C;
+  --color-ember-800: #8F2A0B;
+  --color-ember-900: #5E1C08;
+  --color-ember-950: #350E04;
+
+  /* Flare: danger, vetoes, destructive actions */
+  --color-flare-50: #FFF0F6;
+  --color-flare-100: #FFDCEA;
+  --color-flare-200: #FFB8D4;
+  --color-flare-300: #FF8AB8;
+  --color-flare-400: #FF5A98;
+  --color-flare-500: #FF2E7E;
+  --color-flare-600: #E01468;
+  --color-flare-700: #B30E52;
+  --color-flare-800: #820A3B;
+  --color-flare-900: #550727;
+  --color-flare-950: #30030F;
+
+  /* Solar: waiting, needs approval, warnings */
+  --color-solar-50: #FFFBEB;
+  --color-solar-100: #FFF1C2;
+  --color-solar-200: #FFE38A;
+  --color-solar-300: #FFD45C;
+  --color-solar-400: #FFC233;
+  --color-solar-500: #F5A800;
+  --color-solar-600: #CC8700;
+  --color-solar-700: #996400;
+  --color-solar-800: #664300;
+  --color-solar-900: #402A00;
+  --color-solar-950: #231700;
+
+  /* Acid: Observer, allowed, success */
+  --color-acid-50: #F8FFE5;
+  --color-acid-100: #EEFFC2;
+  --color-acid-200: #DEFF8F;
+  --color-acid-300: #D3FF66;
+  --color-acid-400: #C8FF3D;
+  --color-acid-500: #A9E619;
+  --color-acid-600: #84B80E;
+  --color-acid-700: #638A0C;
+  --color-acid-800: #455F0A;
+  --color-acid-900: #2B3A06;
+  --color-acid-950: #151D03;
+}
 
 :root {
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --bg: #000000;
+  --text: #ffffff;
+  --text-2: rgba(255, 255, 255, 0.64);
+  --text-3: rgba(255, 255, 255, 0.50);
+  --text-prose: rgba(255, 255, 255, 0.86);
+  --surface-1: rgba(255, 255, 255, 0.04);
+  --surface-2: rgba(255, 255, 255, 0.07);
+  --surface-3: rgba(255, 255, 255, 0.11);
+  --line: rgba(255, 255, 255, 0.10);
+  --line-strong: rgba(255, 255, 255, 0.22);
+
+  --grad-brand: linear-gradient(100deg, #ff5a1f 0%, #ff2e7e 52%, #ffc233 100%);
+  --grad-builder: linear-gradient(100deg, #ff5a1f, #ffc233);
+  --grad-observer: linear-gradient(100deg, #c8ff3d, #ffc233);
+
+  --r-control: 6px;
+  --r-sheet: 14px;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  color-scheme: dark;
 }
 
-code, pre, kbd, samp {
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+/* Light theme tokens. This only affects components written with the tokens
+   above; components still on the legacy palette bridge stay dark. */
+:root[data-theme="light"] {
+  --bg: #ffffff;
+  --text: #000000;
+  --text-2: rgba(0, 0, 0, 0.64);
+  --text-3: rgba(0, 0, 0, 0.55);
+  --text-prose: rgba(0, 0, 0, 0.86);
+  --surface-1: rgba(0, 0, 0, 0.035);
+  --surface-2: rgba(0, 0, 0, 0.06);
+  --surface-3: rgba(0, 0, 0, 0.10);
+  --line: rgba(0, 0, 0, 0.10);
+  --line-strong: rgba(0, 0, 0, 0.24);
+  --color-white: #0a0a0a;
+  --color-black: #ffffff;
+  /* pale accent shades are unreadable on white, so use the deep ones */
+  --color-flare-200: #820a3b;
+  --color-flare-400: #b30e52;
+  --color-solar-200: #664300;
+  color-scheme: light;
 }
 
-/* Enable smooth text selection and highlight copying across desktop app */
-*, html, body {
-  -webkit-user-select: auto;
-  user-select: auto;
+:root[data-theme="grey"] {
+  --bg: #2b2d31;
+  --text: #f2f3f5;
+  --text-2: rgba(242, 243, 245, 0.74);
+  --text-3: rgba(242, 243, 245, 0.54);
+  --text-prose: rgba(242, 243, 245, 0.92);
+  --surface-1: rgba(255, 255, 255, 0.065);
+  --surface-2: rgba(255, 255, 255, 0.11);
+  --surface-3: rgba(255, 255, 255, 0.16);
+  --line: rgba(255, 255, 255, 0.15);
+  --line-strong: rgba(255, 255, 255, 0.28);
+  --color-black: #222428;
+  --color-white: #f2f3f5;
+  color-scheme: dark;
 }
 
-::selection {
-  background-color: rgba(59, 130, 246, 0.4);
-  color: #FFFFFF;
+:root[data-theme="abyss"] {
+  --bg: #061830;
+  --text: #e2efff;
+  --text-2: rgba(203, 224, 255, 0.76);
+  --text-3: rgba(168, 200, 245, 0.56);
+  --text-prose: rgba(226, 239, 255, 0.92);
+  --surface-1: rgba(56, 189, 248, 0.08);
+  --surface-2: rgba(56, 189, 248, 0.13);
+  --surface-3: rgba(56, 189, 248, 0.20);
+  --line: rgba(125, 211, 252, 0.18);
+  --line-strong: rgba(125, 211, 252, 0.34);
+  --color-black: #041020;
+  --color-white: #e2efff;
+  --grad-brand: linear-gradient(100deg, #38bdf8 0%, #818cf8 55%, #c084fc 100%);
+  color-scheme: dark;
 }
 
-.markdown-content,
-.markdown-content *,
-pre,
-code,
-textarea,
-input,
-p,
-span {
-  -webkit-user-select: text !important;
-  user-select: text !important;
+/* ---------------------------------------------------------------- base */
+html, body, #root { height: 100%; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-/* Rich Markdown Content Formatting */
+code, pre, kbd, samp { font-family: var(--font-mono); }
+
+/* Text is selectable by default. Only controls are not. */
+button, nav, label, [role="tab"], [role="tablist"], .no-select {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+::selection { background: #ff5a1f; color: #000000; }
+
+:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.overflow-y-auto, .overflow-x-auto, .overflow-auto { overscroll-behavior: contain; }
+
+/* ------------------------------------------------- brand utilities */
+
+/* One shared pulse for everything that is live, so there is a single clock. */
+@keyframes zeno-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+.live-pulse { animation: zeno-pulse 1.6s ease-in-out infinite; }
+
+@keyframes thistle-welcome-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.welcome-enter {
+  animation: thistle-welcome-in 320ms var(--ease) both;
+}
+
+.welcome-enter-2 {
+  animation: thistle-welcome-in 320ms var(--ease) 70ms both;
+}
+
+.welcome-enter-3 {
+  animation: thistle-welcome-in 320ms var(--ease) 140ms both;
+}
+
+/* The one gradient-bordered action allowed per screen. Text stays white on black. */
+.btn-gradient {
+  border: 1px solid transparent;
+  border-radius: var(--r-control);
+  background:
+    linear-gradient(var(--bg), var(--bg)) padding-box,
+    var(--grad-brand) border-box;
+  color: var(--text);
+}
+
+/* The composer box shows focus on its border, so the textarea needs no ring. */
+.composer textarea:focus-visible { outline: none; }
+.composer:focus-within { border-color: var(--line-strong); box-shadow: none; }
+.composer:has(textarea:focus) { border-color: var(--text-2); }
+
+/* Splash fade, driven by main.tsx */
+#zeno-splash.is-leaving {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 280ms var(--ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* ZenoThistle Lite: cuts animations, transitions, and heavy rendering effects */
+:root[data-lite="true"] *,
+:root[data-lite="true"] *::before,
+:root[data-lite="true"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+:root[data-lite="true"] .live-pulse {
+  animation: none !important;
+}
+
+:root[data-lite="true"] .zs-orbit--outer,
+:root[data-lite="true"] .zs-orbit--inner,
+:root[data-lite="true"] .zs-bar::after {
+  animation: none !important;
+}
+
+/* ------------------------------------------------- markdown content
+   Assistant replies. Hairlines instead of boxes, white instead of blue,
+   mono only for code. */
 .markdown-content {
-  color: #E2E8F0;
-  font-size: 0.75rem; /* 12px to match app */
+  color: var(--text);
+  font-size: 15px;
   line-height: 1.6;
-  word-break: break-word;
+  overflow-wrap: anywhere;
+  max-width: 68ch;
 }
 
-.markdown-content > *:first-child {
-  margin-top: 0 !important;
-}
-
-.markdown-content > *:last-child {
-  margin-bottom: 0 !important;
-}
+.markdown-content > *:first-child { margin-top: 0 !important; }
+.markdown-content > *:last-child { margin-bottom: 0 !important; }
 
 .markdown-content p {
-  margin-top: 0.4rem;
-  margin-bottom: 0.4rem;
-  line-height: 1.6;
-  color: #CBD5E1;
+  margin: 0.55rem 0;
+  color: var(--text-prose);
 }
 
 /* Headings */
+.markdown-content h1,
+.markdown-content h2,
+.markdown-content h3,
+.markdown-content h4,
+.markdown-content h5,
+.markdown-content h6 {
+  font-family: var(--font-display);
+  color: var(--text);
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+}
+
 .markdown-content h1 {
-  font-size: 1.15rem;
+  font-size: 1.45rem;
   font-weight: 700;
-  color: #FFFFFF;
-  margin-top: 1rem;
-  margin-bottom: 0.45rem;
-  padding-bottom: 0.25rem;
-  border-bottom: 1px solid #22222A;
+  margin: 1.4rem 0 0.6rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid var(--line);
 }
 
 .markdown-content h2 {
-  font-size: 1rem;
-  font-weight: 600;
-  color: #F8FAFC;
-  margin-top: 0.85rem;
-  margin-bottom: 0.35rem;
-  padding-bottom: 0.2rem;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 1.2rem;
+  font-weight: 650;
+  margin: 1.2rem 0 0.5rem;
+  padding-bottom: 0.3rem;
+  border-bottom: 1px solid var(--line);
 }
 
 .markdown-content h3 {
-  font-size: 0.875rem;
+  font-size: 1.02rem;
   font-weight: 600;
-  color: #93C5FD;
-  margin-top: 0.7rem;
-  margin-bottom: 0.3rem;
+  margin: 1rem 0 0.4rem;
 }
 
 .markdown-content h4,
 .markdown-content h5,
 .markdown-content h6 {
-  font-size: 0.8rem;
+  font-size: 0.92rem;
   font-weight: 600;
-  color: #60A5FA;
-  margin-top: 0.55rem;
-  margin-bottom: 0.25rem;
+  margin: 0.85rem 0 0.35rem;
+  color: var(--text-2);
 }
 
 /* Emphasis */
-.markdown-content strong {
-  font-weight: 600;
-  color: #FFFFFF;
-}
-
-.markdown-content em {
-  font-style: italic;
-  color: #94A3B8;
-}
+.markdown-content strong { font-weight: 600; color: var(--text); }
+.markdown-content em { font-style: italic; }
 
 /* Lists */
-.markdown-content ul {
-  list-style-type: disc;
-  margin-top: 0.35rem;
-  margin-bottom: 0.35rem;
-  padding-left: 1.25rem;
-}
-
+.markdown-content ul,
 .markdown-content ol {
-  list-style-type: decimal;
-  margin-top: 0.35rem;
-  margin-bottom: 0.35rem;
-  padding-left: 1.25rem;
+  margin: 0.5rem 0;
+  padding-left: 1.35rem;
 }
-
+.markdown-content ul { list-style-type: disc; }
+.markdown-content ol { list-style-type: decimal; }
 .markdown-content li {
-  line-height: 1.55;
-  color: #CBD5E1;
-  margin-top: 0.15rem;
-  margin-bottom: 0.15rem;
+  margin: 0.2rem 0;
+  line-height: 1.6;
+  color: var(--text-prose);
 }
-
+.markdown-content li::marker { color: var(--text-3); }
 .markdown-content li > ul,
 .markdown-content li > ol {
-  margin-top: 0.15rem;
-  margin-bottom: 0.15rem;
-  padding-left: 1rem;
+  margin: 0.2rem 0;
+  padding-left: 1.1rem;
 }
 
-/* Inline Code */
+/* Inline code */
 .markdown-content code:not(pre code) {
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.7rem;
-  background-color: #171B26;
-  color: #38BDF8;
-  border: 1px solid #28334E;
-  padding: 0.1rem 0.35rem;
-  border-radius: 0.25rem;
-  word-break: break-all;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--line);
+  padding: 0.08rem 0.35rem;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+  box-decoration-break: clone;
 }
 
-/* Blockquotes */
+/* Blockquote: a plain hairline rule, no tinted box */
 .markdown-content blockquote {
-  border-left: 3px solid #3B82F6;
-  background-color: rgba(30, 41, 59, 0.25);
-  color: #94A3B8;
-  padding: 0.4rem 0.75rem;
-  margin: 0.5rem 0;
-  border-radius: 0 0.375rem 0.375rem 0;
-  font-style: italic;
+  margin: 0.8rem 0;
+  padding: 0.1rem 0 0.1rem 0.9rem;
+  border-left: 2px solid var(--line-strong);
+  color: var(--text-2);
 }
+.markdown-content blockquote p { margin: 0.3rem 0; color: inherit; }
 
-.markdown-content blockquote p {
-  margin: 0;
-}
-
-/* Links */
+/* Links: white, underlined, ember on hover */
 .markdown-content a {
-  color: #3B82F6;
+  color: var(--text);
   text-decoration: underline;
-  text-underline-offset: 2px;
-  transition: color 0.15s ease;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 120ms ease, color 120ms ease;
 }
+.markdown-content a:hover { text-decoration-color: #ff5a1f; }
 
-.markdown-content a:hover {
-  color: #60A5FA;
-}
-
-/* Tables */
+/* Tables: hairlines only, no zebra fill */
 .markdown-content table {
   width: 100%;
+  margin: 0.9rem 0;
   border-collapse: collapse;
-  margin: 0.65rem 0;
-  font-size: 0.72rem;
-  border: 1px solid #22222A;
-  border-radius: 0.375rem;
-  overflow: hidden;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
 }
-
 .markdown-content th {
-  background-color: #16161D;
-  color: #E6E8EE;
-  font-weight: 600;
   text-align: left;
-  padding: 0.4rem 0.65rem;
-  border: 1px solid #22222A;
+  font-weight: 600;
+  color: var(--text);
+  padding: 0.45rem 0.7rem;
+  border-bottom: 1px solid var(--line-strong);
 }
-
 .markdown-content td {
-  padding: 0.35rem 0.65rem;
-  border: 1px solid #22222A;
-  color: #CBD5E1;
+  padding: 0.4rem 0.7rem;
+  color: var(--text-2);
+  border-bottom: 1px solid var(--line);
 }
 
-.markdown-content tr:nth-child(even) td {
-  background-color: rgba(23, 23, 29, 0.5);
-}
-
-/* Horizontal Rule */
+/* Horizontal rule */
 .markdown-content hr {
   border: 0;
-  border-top: 1px solid #22222A;
-  margin: 0.85rem 0;
+  border-top: 1px solid var(--line);
+  margin: 1.2rem 0;
 }
 
-/* Fallback Pre/Code in markdown */
+/* Code blocks */
 .markdown-content pre {
-  background-color: #0F0F13;
-  border: 1px solid #22222A;
-  border-radius: 0.375rem;
-  padding: 0.65rem;
+  margin: 0.8rem 0;
+  padding: 0.85rem 1rem;
   overflow-x: auto;
-  margin: 0.5rem 0;
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
 }
-
 .markdown-content pre code {
   background: none;
   border: none;
   padding: 0;
-  color: #CBD5E1;
-  font-size: 0.72rem;
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--text);
+  font-size: 0.8rem;
+  line-height: 1.6;
 }
 
+.code-block-wrap {
+  position: relative;
+  margin: 0.8rem 0;
+}
+.code-block-wrap pre {
+  margin: 0;
+  padding-top: 2.2rem;
+}
+.code-block-header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.3rem 0.65rem;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--text-3);
+}
+.code-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.15rem 0.45rem;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font-family: var(--font-sans);
+  font-size: 0.72rem;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.code-copy-btn:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.code-copy-btn.is-copied {
+  color: var(--color-acid-400);
+}

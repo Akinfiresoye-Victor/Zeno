@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import threading
 from typing import Callable, Optional
 
 from zeno.permissions import check_and_confirm_file_overwrite
@@ -19,18 +20,21 @@ from zeno.settings import (
     MAX_FILE_READ_CHARS,
 )
 
-_active_project_dir: Optional[Path] = None
+_active_project_context = threading.local()
 
 
-def set_active_project_dir(path: Optional[Path | str] = None) -> None:
+def set_active_project_dir(
+    path: Optional[Path | str] = None,
+    restrict_reads: bool = False,
+) -> None:
     """Set the active project directory for current agent task containment (Rule B)."""
-    global _active_project_dir
-    _active_project_dir = Path(path).resolve() if path else None
+    _active_project_context.path = Path(path).resolve() if path else None
+    _active_project_context.restrict_reads = bool(path) and restrict_reads
 
 
 def get_active_project_dir() -> Optional[Path]:
     """Retrieve the active project directory."""
-    return _active_project_dir
+    return getattr(_active_project_context, "path", None)
 
 
 def validate_and_resolve_path(raw_path: str | Path, is_write: bool = False) -> Path:
@@ -41,11 +45,12 @@ def validate_and_resolve_path(raw_path: str | Path, is_write: bool = False) -> P
     """
     path_str = str(raw_path).strip()
     p = Path(path_str).expanduser()
+    active_project_dir = get_active_project_dir()
 
     # Rule B: If active project dir is set, resolve relative paths inside it
     if not p.is_absolute():
-        if _active_project_dir:
-            p = _active_project_dir / p
+        if active_project_dir:
+            p = active_project_dir / p
         else:
             parts = p.parts
             if parts and parts[0] in ALLOWED_FOLDER_NAMES:
@@ -55,11 +60,20 @@ def validate_and_resolve_path(raw_path: str | Path, is_write: bool = False) -> P
 
     resolved = p.resolve()
 
+    if not is_write and getattr(_active_project_context, "restrict_reads", False):
+        if active_project_dir and (
+            resolved == active_project_dir or active_project_dir in resolved.parents
+        ):
+            return resolved
+        raise PermissionError(
+            f"Chat agent reads are restricted to its workspace '{active_project_dir}'."
+        )
+
     # If writing and active project dir is set, strictly enforce project containment
-    if is_write and _active_project_dir:
-        if resolved != _active_project_dir and _active_project_dir not in resolved.parents:
+    if is_write and active_project_dir:
+        if resolved != active_project_dir and active_project_dir not in resolved.parents:
             raise PermissionError(
-                f"Rule B Violation: Cannot write outside active project folder '{_active_project_dir}'. Attempted write to '{resolved}'."
+                f"Rule B Violation: Cannot write outside active project folder '{active_project_dir}'. Attempted write to '{resolved}'."
             )
         return resolved
 
@@ -71,8 +85,8 @@ def validate_and_resolve_path(raw_path: str | Path, is_write: bool = False) -> P
             is_allowed = True
             break
 
-    if not is_allowed and _active_project_dir:
-        if resolved == _active_project_dir or _active_project_dir in resolved.parents:
+    if not is_allowed and active_project_dir:
+        if resolved == active_project_dir or active_project_dir in resolved.parents:
             is_allowed = True
 
     if not is_allowed:
@@ -143,13 +157,12 @@ def read_file(path: str) -> str:
     return content
 
 
-_active_confirm_callback: Optional[Callable[[str], bool]] = None
+_active_confirm_context = threading.local()
 
 
 def set_active_confirm_callback(callback: Optional[Callable[[str], bool]] = None) -> None:
     """Set the active confirmation callback for filesystem operations."""
-    global _active_confirm_callback
-    _active_confirm_callback = callback
+    _active_confirm_context.callback = callback
 
 
 def write_file(
@@ -170,7 +183,9 @@ def write_file(
     target = validate_and_resolve_path(path, is_write=True)
 
     # Check confirmation rule if overwriting existing file
-    confirmed, msg = check_and_confirm_file_overwrite(str(target), _active_confirm_callback)
+    confirmed, msg = check_and_confirm_file_overwrite(
+        str(target), getattr(_active_confirm_context, "callback", None)
+    )
     if not confirmed:
         return msg
 

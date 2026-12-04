@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import threading
+from dotenv import load_dotenv
 
 # Application branding and window
 APP_NAME = "Zeno"
-MIN_WINDOW_WIDTH = 1000
-MIN_WINDOW_HEIGHT = 650
+MIN_WINDOW_WIDTH = 720
+MIN_WINDOW_HEIGHT = 520
 SIDEBAR_WIDTH = 240
 TOPBAR_HEIGHT = 48
 STATUSBAR_HEIGHT = 24
@@ -23,9 +25,30 @@ PERMISSIONS_PATH = BASE_DIR / "permissions.json"
 CHATS_METADATA_PATH = BASE_DIR / "chats.json"
 ENV_FILE_PATH = BASE_DIR / ".env"
 MEMORY_FILE_PATH = BASE_DIR / "memory.md"
+MEMORY_LOBES_DIR = BASE_DIR / "memory_lobes"
+
+# ---------------------------------------------------------------------------
+# Global environment cache: avoids parsing .env from disk on every turn.
+# Re-reads only when the file's modification time changes on disk.
+# ---------------------------------------------------------------------------
+_env_mtime: float = 0.0
+_env_lock = threading.Lock()
+
+
+def load_env_cached(override: bool = False) -> None:
+    """Load .env only when the file has changed on disk or override is True."""
+    global _env_mtime
+    with _env_lock:
+        try:
+            current_mtime = ENV_FILE_PATH.stat().st_mtime if ENV_FILE_PATH.exists() else 0.0
+        except OSError:
+            current_mtime = 0.0
+        if current_mtime != _env_mtime or override:
+            load_dotenv(dotenv_path=ENV_FILE_PATH, override=True)
+            _env_mtime = current_mtime
 
 # Default Model and Thinking Level
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_THINKING_LEVEL = "MEDIUM"  # MINIMAL, LOW, MEDIUM, HIGH
 MAX_OUTPUT_TOKENS = 4096
 MAX_HISTORY_MESSAGES = 10
@@ -58,11 +81,17 @@ CHAT_RETENTION_PURGE_DAYS = 4
 # Allowed applications to launch per OS
 APP_ALLOWLIST = ["notepad", "calculator", "code", "chrome", "firefox", "explorer"]
 
+# V2 Orchestrator Feature Flag (default True, can be toggled via USE_V2_ORCHESTRATOR env)
+USE_V2_ORCHESTRATOR = os.getenv("USE_V2_ORCHESTRATOR", "true").lower() in ("true", "1", "yes")
+
+
 # Supported Models grouped strictly by Provider
 PROVIDER_MODELS_MAP: dict[str, list[str]] = {
     "Gemini": [
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
         DEFAULT_MODEL,
-        "gemini-2.5-flash-lite",
     ],
     "Anthropic Claude": [
         "claude-3-5-sonnet-20241022",

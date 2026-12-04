@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import threading
 import time
+import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -29,14 +30,42 @@ warnings.filterwarnings("ignore", message=".*automatic function calling.*")
 warnings.filterwarnings("ignore", message=".*AFC.*")
 logging.getLogger("google.genai").setLevel(logging.ERROR)
 logging.getLogger("google.genai.models").setLevel(logging.ERROR)
+logger = logging.getLogger("zeno.desktop_api")
 
-from zeno.agent import SYSTEM_PROMPT, ZenoAgent
+# ---------------------------------------------------------------------------
+# Cache load_dotenv so it only re-reads .env from disk when the file actually
+# changes (mtime-checked), instead of on every chat/agent turn.
+# ---------------------------------------------------------------------------
+_env_mtime: float = 0.0
+_env_lock = threading.Lock()
+
+
+def _load_env_once(override: bool = False) -> None:
+    """Load .env only when the file has changed on disk."""
+    global _env_mtime
+    with _env_lock:
+        try:
+            current_mtime = ENV_FILE_PATH.stat().st_mtime if ENV_FILE_PATH.exists() else 0.0
+        except OSError:
+            current_mtime = 0.0
+        if current_mtime != _env_mtime or override:
+            load_dotenv(dotenv_path=ENV_FILE_PATH, override=True)
+            _env_mtime = current_mtime
+
+from zeno.agent import AgentTaskCancelled, SYSTEM_PROMPT, ZenoAgent
 from zeno.chat_manager import generate_chat_topic, process_chat_retention
 from zeno.memory import (
     clear_memory,
+    ensure_memory_lobes,
+    extract_and_save_dialogue_memory,
     format_memory_for_prompt,
+    get_memory_lobes,
+    is_dialogue_substantive_for_memory,
+    load_lobe,
     load_memory,
+    save_lobe,
     save_memory,
+    search_memory_lobes,
     synthesize_memory_with_ai,
 )
 from zeno.permissions import (
@@ -45,6 +74,7 @@ from zeno.permissions import (
     save_permissions,
     set_category_permission,
 )
+from zeno.persistence import atomic_write_json, atomic_write_text
 from zeno.safety_checker import verify_code_safety
 from zeno.safety.approvals import (
     decide_approval,
@@ -74,6 +104,7 @@ from zeno.settings import (
     SCREENSHOTS_DIR,
     SESSIONS_DIR,
 )
+from zeno.tools import CHAT_AGENT_TOOLS, JARVIS_TOOLS
 from zeno.tools.app_tools import open_app, open_url
 from zeno.tools.clipboard_tools import read_clipboard, write_clipboard
 from zeno.tools.document_tools import create_document
@@ -96,21 +127,9 @@ from zeno.tools.download_tools import (
     read_file_as_base64 as _read_file_as_base64,
 )
 
-# New Zeno Architecture Engine Modules
-from zeno.engine.checklist import ChecklistEngine, StepStatus
-from zeno.engine.errors import ErrorClassifier, RetryHandler, save_step_draft
-from zeno.engine.jobs import JobSupervisor
-from zeno.engine.storage import StorageManager
-from zeno.engine.workspace import (
-    ProjectWorkspace,
-    generate_creative_folder_name,
-    sanitize_folder_name,
-)
-from zeno.safety.rules import OrchidSecurityKernel
+from zeno.engine.storage import AssistantThread, StorageManager
+from zeno.engine.workspace import ProjectWorkspace
 from zeno.tools.file_tools import get_active_project_dir, set_active_project_dir
-
-
-from zeno.engine.api_handlers import ZenoEngineHandlers
 
 
 class ZenoDesktopApi:
@@ -125,122 +144,137 @@ class ZenoDesktopApi:
     _agent_abort_lock: threading.Lock = threading.Lock()
 
     def __init__(self) -> None:
+        self._window: Any = None
         load_dotenv(dotenv_path=ENV_FILE_PATH)
         try:
             init_safety_database()
-            recover_interrupted_jobs()
         except Exception as exc:
-            logging.error("Failed to initialize safety DB / recovery: %s", exc)
+            logging.error("Failed to initialize safety DB: %s", exc)
 
-        # Initialize Architecture Engines (Rule A, Rule C, Rule E)
         self.storage = StorageManager()
-        self.job_supervisor = JobSupervisor.get_instance()
-        self.engine_handlers = ZenoEngineHandlers(self.storage, self.job_supervisor)
+        self._active_chat_agent: Optional[ZenoAgent] = None
+        self._chat_stop_requested: bool = False
+
+    def stop_chat_generation(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Stop an in-progress chat or Jarvis tool-loop generation."""
+        self._chat_stop_requested = True
+        agent = self._active_chat_agent
+        if agent is not None:
+            agent.stop()
+        return {"ok": True}
+
+    def set_window_theme(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Sync the native Windows titlebar theme (dark/light/grey/abyss) with the UI."""
+        theme = "dark"
+        if isinstance(payload, dict):
+            theme = str(payload.get("theme") or "dark").lower()
+        elif isinstance(payload, str):
+            theme = payload.lower()
+        if theme not in ("dark", "light", "grey", "abyss"):
+            theme = "dark"
+        try:
+            from zeno.main import apply_windows_titlebar_theme
+            apply_windows_titlebar_theme(theme)
+        except Exception:
+            pass
+        return {"ok": True, "theme": theme}
+
+    def set_lite_mode(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Toggle ZenoThistle Lite mode and reclaim unused Python memory when enabled."""
+        enabled = False
+        if isinstance(payload, dict):
+            enabled = bool(payload.get("enabled", False))
+        elif isinstance(payload, bool):
+            enabled = payload
+        self._lite_mode = enabled
+        if enabled:
+            import gc
+            gc.collect()
+        return {"ok": True, "enabled": enabled}
 
     # -------------------------------------------------------------------------
-    # Rule A: Assistant Threads & Cross-Area Read-Only Run Inspector
+    # Assistant Threads
     # -------------------------------------------------------------------------
     def get_assistant_threads(self, payload: Any = None, *args, **kwargs) -> list[dict[str, Any]]:
-        """Return conversational Assistant chat threads (independent of agent runs)."""
-        return self.engine_handlers.get_assistant_threads()
+        """Return conversational Assistant chat threads."""
+        return [t.to_dict() for t in self.storage.assistant_threads]
 
     def create_assistant_thread(self, payload: Optional[dict[str, Any]] = None, *args, **kwargs) -> dict[str, Any]:
         """Create a new conversational Assistant thread."""
-        return self.engine_handlers.create_assistant_thread(payload)
+        title = (payload or {}).get("title", "New Conversation")
+        thread = self.storage.create_assistant_thread(title=title)
+        return thread.to_dict()
 
     def delete_assistant_thread(self, payload: dict[str, Any], *args, **kwargs) -> dict[str, Any]:
         """Delete an Assistant thread."""
-        return self.engine_handlers.delete_assistant_thread(payload)
+        tid = payload.get("thread_id", "") if isinstance(payload, dict) else str(payload)
+        ok = self.storage.delete_assistant_thread(tid)
+        return {"ok": ok}
 
-    def inspect_agent_run(self, payload: dict[str, Any], *args, **kwargs) -> dict[str, Any]:
-        """Rule A: Allow Assistant to inspect agent run state, checklist, files, and logs read-only."""
-        return self.engine_handlers.inspect_agent_run(payload)
+    def save_assistant_threads(self, payload: dict[str, Any], *args, **kwargs) -> dict[str, Any]:
+        """Save and persist Assistant threads (skipping empty conversations)."""
+        threads_data = (payload.get("threads") if isinstance(payload, dict) else payload) or []
+        threads = [
+            AssistantThread.from_dict(t)
+            for t in threads_data
+            if isinstance(t, dict) and isinstance(t.get("messages"), list) and len(t["messages"]) > 0
+        ]
+        self.storage.assistant_threads = threads
+        self.storage.save_assistant_threads()
+        return {"ok": True}
 
-    # -------------------------------------------------------------------------
-    # Rule B & C: Agent Workspace Runs, Creative Folders & Checklist Engine
-    # -------------------------------------------------------------------------
-    def get_agent_runs(self, payload: Any = None, *args, **kwargs) -> list[dict[str, Any]]:
-        """Return all agent runs in history and queue."""
-        return self.engine_handlers.get_agent_runs()
+    def list_project_files(self, payload: Any = None, *args, **kwargs) -> list[dict[str, Any]]:
+        """Return workspace directory file listing."""
+        pdir = (payload or {}).get("project_folder", "") if isinstance(payload, dict) else ""
+        ws = ProjectWorkspace.from_existing_dir(pdir or str(DEFAULT_WORKSPACE_DIR))
+        return ws.list_files()
 
     def _get_client(self, *args: Any, **kwargs: Any) -> Any:
         """Helper for client instantiation if requested."""
         return None
 
-    def create_agent_run(self, payload: dict[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
-        """
-        Rule B: Create project folder with creative 2-4 word name,
-        initialize .venv, generate checklist.json (Rule C), and enqueue run.
-        """
-        return self.engine_handlers.create_agent_run(payload, self._get_client)
+    def _chat_permission_dialog(self, category: str, description: str) -> bool:
+        window = self._window
+        if window is None:
+            return False
+        try:
+            return bool(
+                window.create_confirmation_dialog(
+                    "Allow Zeno Agent action?",
+                    f"Allow {category} access for this action?\n\n{description}\n\n"
+                    "File access is limited to this chat's workspace.",
+                )
+            )
+        except Exception:
+            logging.exception("Could not display chat agent permission dialog.")
+            return False
 
-    def rename_project_folder(self, payload: dict[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
-        """Rule B: Rename project folder on disk and update run records."""
-        return self.engine_handlers.rename_project_folder(payload)
-
-    def get_run_checklist(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Rule C: Return checklist.json as single source of truth."""
-        return self.engine_handlers.get_run_checklist(payload)
-
-    def execute_agent_step(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """
-        Rule C, D, E: Execute a step with Python verification gating,
-        transient network backoff (SSL EOF), health checks, and screenshots.
-        """
-        return self.engine_handlers.execute_agent_step(payload, self._execute_agent_for_step)
-
-    def revisit_agent_step(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Rule C: Jump back to earlier step, re-verifying dependent steps only."""
-        return self.engine_handlers.jump_back_step(payload)
-
-    def abort_agent_run(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Rule E: Stop every job started by the run, killing child process tree."""
-        return self.engine_handlers.abort_agent_run(payload)
-
-    def list_project_files(self, payload: Any = None, *args, **kwargs) -> list[dict[str, Any]]:
-        """Rule G: Return real project directory tree."""
-        return self.engine_handlers.list_project_files(payload or {})
-
-    def _execute_agent_for_step(
-        self,
-        prompt: str,
-        model: str,
-        custom_key: str,
-        history: list[dict[str, Any]],
-        on_tool: Any,
-    ) -> dict[str, Any]:
-        agent = ZenoAgent(
-            on_tool_used=on_tool,
-            on_status_change=lambda status, in_t, out_t: None,
-        )
-        agent.active_model = model
-        agent.auto_approve_safe = True
-        agent.auto_switch_enabled = False
-
-        for h in history[-8:]:
-            role = h.get("role", "user")
-            content = h.get("content", "")
-            if content:
-                agent.history.append({"role": "user" if role == "user" else "assistant", "content": content})
-
-        reply, in_tokens, out_tokens = agent._execute_agent_loop(
-            model_name=model,
-            messages_history=agent.history[-10:],
-            original_user_prompt=prompt,
-            is_agentic_mode=True,
-        )
-        return {
-            "reply": reply,
-            "inputTokens": in_tokens,
-            "outputTokens": out_tokens,
-        }
+    def _chat_overwrite_confirmation(self, path: str) -> bool:
+        window = self._window
+        if window is None:
+            return False
+        try:
+            return bool(
+                window.create_confirmation_dialog(
+                    "Confirm file overwrite",
+                    f"The agent wants to replace this existing file:\n\n{path}",
+                )
+            )
+        except Exception:
+            logging.exception("Could not display chat agent overwrite confirmation.")
+            return False
 
     def abort_agent_task(self) -> dict[str, Any]:
-        """Signal the running agent loop to stop after the current step completes."""
+        """Signal the running agent loop to stop and kill all child processes immediately."""
         with ZenoDesktopApi._agent_abort_lock:
             ZenoDesktopApi._agent_abort = True
-        logging.info("Agent abort signal set by user.")
-        return {"ok": True, "message": "Abort signal sent. Agent will stop after current step."}
+        logging.info("Agent abort signal set by user. Terminating active background jobs...")
+        try:
+            from zeno.engine.jobs import JobSupervisor
+            JobSupervisor.get_instance().kill_all_jobs()
+        except Exception as exc:
+            logging.warning("Error terminating jobs on abort: %s", exc)
+        return {"ok": True, "message": "Abort signal sent. Running processes terminated."}
 
     def _check_abort(self) -> bool:
         """Return True if the user has requested abort."""
@@ -305,9 +339,13 @@ class ZenoDesktopApi:
             return list_screen_targets()
         except Exception as exc:
             return [
-                {"id": "all", "name": "All Monitors Combined", "description": "Full desktop canvas"},
-                {"id": "monitor_1", "name": "Primary Display", "description": "Main physical screen"},
+                {"id": "all", "name": "All Monitors Combined", "description": "Full desktop canvas", "type": "display"},
+                {"id": "monitor_1", "name": "Primary Display", "description": "Main physical screen", "type": "display"},
             ]
+
+    def get_screen_targets(self) -> list[dict[str, Any]]:
+        """Alias for list_screen_targets expected by the frontend bridge."""
+        return self.list_screen_targets()
 
     def capture_screen(self, target: Any = "all", tab_name: str = "") -> dict[str, Any]:
         """
@@ -496,25 +534,92 @@ class ZenoDesktopApi:
         """Save updated memory markdown content directly."""
         return save_memory(content)
 
+    def save_user_memory(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Persist memory through the desktop bridge's structured payload API."""
+        content = payload.get("content", "") if isinstance(payload, dict) else str(payload or "")
+        saved = save_memory(content)
+        return {"ok": saved, **({} if saved else {"error": "Could not save persistent memory."})}
+
     def clear_memory(self) -> bool:
         """Reset memory file to default template."""
         return clear_memory()
 
-    def import_memory_ai(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def import_memory_ai(self, payload: Any = None, model: str | None = None) -> dict[str, Any]:
         """
         Merge and synthesize imported notes/memories into existing memory.md
         using the selected AI model.
         """
-        notes = payload.get("notes", "")
-        model = payload.get("model", DEFAULT_MODEL)
-        custom_key = payload.get("customApiKey", "")
-        load_dotenv(dotenv_path=ENV_FILE_PATH, override=True)
+        if isinstance(payload, dict):
+            notes = str(payload.get("notes", "") or "")
+            target_model = str(payload.get("model") or model or DEFAULT_MODEL)
+            custom_key = str(payload.get("customApiKey", "") or "")
+        else:
+            notes = str(payload or "")
+            target_model = str(model or DEFAULT_MODEL)
+            custom_key = ""
+        _load_env_once()
         target_key = custom_key.strip() if custom_key else os.getenv("GEMINI_API_KEY", "").strip()
-        return synthesize_memory_with_ai(notes, target_key, model)
+        return synthesize_memory_with_ai(notes, target_key, target_model)
+
+    def get_memory_lobes(self, payload: Any = None) -> list[dict[str, Any]]:
+        """Return list of all memory lobes with metadata and statistics."""
+        return get_memory_lobes()
+
+    def get_tools_catalog(self, payload: Any = None) -> list[dict[str, Any]]:
+        """Return metadata for all registered Zeno & Zai tools (name, description, category, source)."""
+        from zeno.tools.router import get_tool_catalog_metadata
+        return get_tool_catalog_metadata()
+
+    def get_memory_lobe(self, payload: Any = None) -> dict[str, Any]:
+        """Load the raw markdown content of a specific memory lobe."""
+        lobe_id = payload.get("lobe_id") or payload.get("id") or "personal" if isinstance(payload, dict) else str(payload or "personal")
+        content = load_lobe(lobe_id)
+        return {"id": lobe_id, "content": content}
+
+    def save_memory_lobe(self, payload: Any = None) -> dict[str, Any]:
+        """Save updated content for a specific memory lobe."""
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "Invalid payload format."}
+        lobe_id = payload.get("lobe_id") or payload.get("id") or ""
+        content = payload.get("content", "")
+        force = bool(payload.get("force", False))
+        if not lobe_id:
+            return {"ok": False, "error": "Missing lobe identifier."}
+        saved = save_lobe(lobe_id, content, force=force)
+        return {"ok": saved, "id": lobe_id, **({} if saved else {"error": f"Could not save memory lobe '{lobe_id}'."})}
+
+    def search_memory_lobes(self, payload: Any = None) -> dict[str, Any]:
+        """Search memory lobes for query keywords."""
+        if isinstance(payload, dict):
+            query = payload.get("query", "")
+            lobe_id = payload.get("lobe_id") or payload.get("lobe") or None
+        else:
+            query = str(payload or "")
+            lobe_id = None
+        results = search_memory_lobes(query=query, lobe_id=lobe_id)
+        return {"query": query, "lobe": lobe_id, "count": len(results), "results": results}
 
     def get_settings(self) -> dict[str, Any]:
         """Load stored application settings and configured API keys."""
-        load_dotenv(dotenv_path=ENV_FILE_PATH, override=True)
+        _load_env_once()
+        raw_slots = os.getenv("ZENO_API_KEY_SLOTS", "").strip()
+        parsed_slots: list[dict[str, str]] | None = None
+        if raw_slots:
+            try:
+                loaded = json.loads(raw_slots)
+                if isinstance(loaded, list):
+                    parsed_slots = [
+                        {
+                            "id": str(item.get("id") or f"slot-{idx + 1}"),
+                            "provider": str(item.get("provider") or "Gemini"),
+                            "key": str(item.get("key") or ""),
+                        }
+                        for idx, item in enumerate(loaded)
+                        if isinstance(item, dict)
+                    ]
+            except Exception:
+                parsed_slots = None
+
         return {
             "defaultWorkspace": os.getenv("ZENO_WORKSPACE", str(DEFAULT_WORKSPACE_DIR)),
             "autoApproveSafe": os.getenv("ZENO_AUTO_APPROVE", "true").lower() == "true",
@@ -528,16 +633,26 @@ class ZenoDesktopApi:
                 "OpenAI": os.getenv("OPENAI_API_KEY", ""),
                 "Groq": os.getenv("GROQ_API_KEY", ""),
             },
+            "apiKeySlots": parsed_slots,
             "permissions": load_permissions(),
         }
 
-    def save_settings(self, settings: dict[str, Any]) -> bool:
+    def save_settings(self, settings: Any = None, *args, **kwargs) -> dict[str, Any]:
         """Persist updated API keys and configuration to .env and permissions.json."""
         try:
+            if isinstance(settings, str):
+                try:
+                    settings = json.loads(settings)
+                except Exception:
+                    pass
+            if not isinstance(settings, dict):
+                settings = {}
+
             # Update permissions if provided
             perms = settings.get("permissions")
             if isinstance(perms, dict):
-                save_permissions(perms)
+                if not save_permissions(perms):
+                    raise OSError("Could not save permissions.")
 
             # Update .env
             env_lines: list[str] = []
@@ -550,35 +665,43 @@ class ZenoDesktopApi:
                             k, v = stripped.split("=", 1)
                             existing_env[k.strip()] = v.strip()
 
-            # Handle dynamic key slots or direct keys mapping
+            PROVIDER_ENV_MAP = {
+                "Gemini": "GEMINI_API_KEY",
+                "Anthropic Claude": "ANTHROPIC_API_KEY",
+                "OpenRouter": "OPENROUTER_API_KEY",
+                "OpenAI": "OPENAI_API_KEY",
+                "Groq": "GROQ_API_KEY",
+            }
+
+            # Handle dynamic key slots (including multiple keys for the same provider)
             slots = settings.get("apiKeySlots")
             if isinstance(slots, list):
-                for slot in slots:
-                    prov = slot.get("provider", "")
-                    key = slot.get("key", "").strip()
-                    if prov == "Gemini":
-                        existing_env["GEMINI_API_KEY"] = key
-                    elif prov == "Anthropic Claude":
-                        existing_env["ANTHROPIC_API_KEY"] = key
-                    elif prov == "OpenRouter":
-                        existing_env["OPENROUTER_API_KEY"] = key
-                    elif prov == "OpenAI":
-                        existing_env["OPENAI_API_KEY"] = key
-                    elif prov == "Groq":
-                        existing_env["GROQ_API_KEY"] = key
+                cleaned_slots: list[dict[str, str]] = []
+                resolved_slot_keys: dict[str, str] = {}
+                for idx, slot in enumerate(slots):
+                    if isinstance(slot, dict):
+                        slot_id = str(slot.get("id") or f"slot-{idx + 1}")
+                        prov = str(slot.get("provider", "") or "Gemini")
+                        key = str(slot.get("key", "") or "").replace("\r", "").replace("\n", "").strip()
+                        cleaned_slots.append({"id": slot_id, "provider": prov, "key": key})
+                        env_name = PROVIDER_ENV_MAP.get(prov)
+                        if not env_name:
+                            continue
+                        if key and (env_name not in resolved_slot_keys or not resolved_slot_keys[env_name]):
+                            resolved_slot_keys[env_name] = key
+                        elif env_name not in resolved_slot_keys:
+                            resolved_slot_keys[env_name] = ""
+                existing_env["ZENO_API_KEY_SLOTS"] = json.dumps(cleaned_slots, ensure_ascii=False)
+                for env_name, key in resolved_slot_keys.items():
+                    existing_env[env_name] = key
 
             keys = settings.get("keys")
             if isinstance(keys, dict):
-                if "Gemini" in keys:
-                    existing_env["GEMINI_API_KEY"] = keys["Gemini"].strip()
-                if "Anthropic Claude" in keys:
-                    existing_env["ANTHROPIC_API_KEY"] = keys["Anthropic Claude"].strip()
-                if "OpenRouter" in keys:
-                    existing_env["OPENROUTER_API_KEY"] = keys["OpenRouter"].strip()
-                if "OpenAI" in keys:
-                    existing_env["OPENAI_API_KEY"] = keys["OpenAI"].strip()
-                if "Groq" in keys:
-                    existing_env["GROQ_API_KEY"] = keys["Groq"].strip()
+                for prov, env_name in PROVIDER_ENV_MAP.items():
+                    if prov in keys:
+                        existing_env[env_name] = (
+                            str(keys[prov] or "").replace("\r", "").replace("\n", "").strip()
+                        )
 
             if "defaultWorkspace" in settings:
                 existing_env["ZENO_WORKSPACE"] = str(settings["defaultWorkspace"])
@@ -594,45 +717,21 @@ class ZenoDesktopApi:
             for k, v in existing_env.items():
                 env_lines.append(f"{k}={v}")
 
-            with open(ENV_FILE_PATH, "w", encoding="utf-8") as f:
-                f.write("\n".join(env_lines) + "\n")
+            atomic_write_text(ENV_FILE_PATH, "\n".join(env_lines) + "\n")
 
-            load_dotenv(dotenv_path=ENV_FILE_PATH, override=True)
-            return True
+            # Force reload of .env after save so new keys take effect immediately
+            _load_env_once(override=True)
+            return {"ok": True, "saved": True}
         except Exception as exc:
-            print(f"Error saving settings: {exc}")
-            return False
+            logger.error("Error saving settings: %s", exc)
+            return {"ok": False, "error": str(exc)}
 
     # -------------------------------------------------------------------------
-    # Persistent Long-Term Memory (Claude / ChatGPT style)
+    # Persistent Long-Term Memory (Bridge Alias)
     # -------------------------------------------------------------------------
-    def get_memory(self) -> str:
-        """Load persistent memory markdown."""
-        return load_memory()
-
-    def save_memory(self, content: str) -> bool:
-        """Save persistent memory markdown."""
-        return save_memory(content)
-
-    def clear_memory(self) -> bool:
-        """Reset persistent memory to default template."""
-        return clear_memory()
-
-    def import_memory_ai(self, payload: Any = None, model: str = DEFAULT_MODEL) -> dict[str, Any]:
-        """Synthesize and merge raw memory notes into structured markdown using AI."""
-        if isinstance(payload, dict):
-            notes = payload.get("notes") or payload.get("raw_text") or ""
-            target_model = payload.get("model") or model or DEFAULT_MODEL
-            custom_key = payload.get("customApiKey") or ""
-        else:
-            notes = str(payload or "")
-            target_model = model or DEFAULT_MODEL
-            custom_key = ""
-
-        load_dotenv(dotenv_path=ENV_FILE_PATH, override=True)
-        api_key = custom_key.strip() if custom_key else os.getenv("GEMINI_API_KEY", "").strip()
-
-        return synthesize_memory_with_ai(notes, api_key=api_key, model=target_model)
+    def synthesize_memory(self, payload: Any = None, model: str = DEFAULT_MODEL) -> dict[str, Any]:
+        """Synthesize and merge raw memory notes into structured markdown using AI (bridge alias)."""
+        return self.import_memory_ai(payload, model)
 
     # -------------------------------------------------------------------------
     # Chat Sessions Persistence
@@ -646,17 +745,18 @@ class ZenoDesktopApi:
                     if isinstance(data, list):
                         retained, _ = process_chat_retention(data)
                         return retained
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.error("Failed to load chat metadata: %s", exc)
+                raise
         return []
 
     def save_chats(self, chats: list[dict[str, Any]]) -> bool:
         """Save chat sessions to chats.json."""
         try:
-            with open(CHATS_METADATA_PATH, "w", encoding="utf-8") as f:
-                json.dump(chats, f, indent=2)
+            atomic_write_json(CHATS_METADATA_PATH, chats)
             return True
-        except Exception:
+        except Exception as exc:
+            logging.error("Failed to save chat metadata: %s", exc)
             return False
 
     def delete_chat(self, chat_id: str) -> bool:
@@ -672,16 +772,398 @@ class ZenoDesktopApi:
     # -------------------------------------------------------------------------
     # Conversational AI Dispatch
     # -------------------------------------------------------------------------
-    # Model catalog and fallback order for Gemini.
+    # Model catalog and fallback order for Gemini (strongest to cheapest).
     GEMINI_MODELS_ORDER = [
-        "gemini-2.5-flash-lite",
-        DEFAULT_MODEL,
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
     ]
 
     GEMINI_MODEL_CANDIDATES: dict[str, list[str]] = {
-        "gemini-2.5-flash-lite": ["gemini-2.5-flash-lite", DEFAULT_MODEL],
-        DEFAULT_MODEL: [DEFAULT_MODEL, "gemini-2.5-flash-lite"],
+        "gemini-4-hydrogen": ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
+        "gemini-3.8-flash": ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
+        "gemini-3.6-flash": ["gemini-3.6-flash", "gemini-3.5-flash-lite"],
+        "gemini-3.5-flash-lite": ["gemini-3.5-flash-lite", "gemini-3.6-flash"],
     }
+
+    @staticmethod
+    def classify_thinking_tier(
+        message: str,
+        history: Optional[list[dict[str, Any]]] = None,
+        attachments: Optional[list[Any]] = None,
+    ) -> str:
+        """
+        Automatically select Basic, Medium, or Expert based on task complexity:
+        - Basic: greetings, chit-chat, short simple questions, time/date/status checks.
+        - Medium: technical/coding questions, debugging, web research, file/tool tasks, multi-turn depth.
+        - Expert: full apps/projects, architecture, multi-file builds/refactors, large attachments, deep audits.
+        """
+        text = (message or "").strip()
+        lower = text.lower()
+        words = text.split()
+        att_list = attachments if isinstance(attachments, list) else []
+        hist_list = history if isinstance(history, list) else []
+
+        # Expert signals: big projects, full builds, multi-file, architecture, deep audits, large files
+        expert_patterns = (
+            r"\b(build|create|architect|design|implement|refactor|migrate|full[- ]stack|"
+            r"complete app|entire project|from scratch|production|end[- ]to[- ]end|"
+            r"comprehensive|deep dive|security audit|optimize all|multi[- ]file|backend and frontend|"
+            r"database schema|deployment pipeline|test suite)\b"
+        )
+        total_att_chars = sum(
+            len(str(a.get("content") or "")) for a in att_list if isinstance(a, dict)
+        )
+        if (
+            re.search(expert_patterns, lower)
+            or len(words) >= 55
+            or len(att_list) >= 2
+            or total_att_chars >= 1500
+        ):
+            return "Expert"
+
+        # Basic signals: greetings, chit-chat, short simple questions
+        greeting_re = (
+            r"^(?:hi|hey|hello|yo|sup|good\s+(?:morning|afternoon|evening|night)|"
+            r"how are you|how's it going|what's up|whats up|thanks|thank you|ok|okay|cool|nice|"
+            r"bye|goodbye|who are you|what is your name|what's the time|whats the time|"
+            r"what time is it|what day is it|what is the date)\b[?!.\s]*$"
+        )
+        if re.match(greeting_re, lower) and not att_list:
+            return "Basic"
+
+        # Medium signals: code, tools, research, debugging, explanations, or ongoing technical convo
+        medium_patterns = (
+            r"\b(code|python|javascript|typescript|react|html|css|sql|api|bug|error|fix|debug|"
+            r"script|function|class|file|folder|search|research|compare|explain|why|how does|"
+            r"how to|write|edit|run|execute|install|terminal|command|git|screenshot|memory|summarize)\b"
+        )
+        if (
+            re.search(medium_patterns, lower)
+            or "```" in text
+            or len(att_list) == 1
+            or len(words) >= 16
+        ):
+            return "Medium"
+
+        # If conversation is already multi-turn & technical, escalate to Medium
+        if len(hist_list) >= 4:
+            recent_text = " ".join(str(m.get("content") or "") for m in hist_list[-4:]).lower()
+            if re.search(medium_patterns, recent_text) or "```" in recent_text:
+                return "Medium"
+
+        return "Basic"
+
+    def _chat_agentic(self, payload: dict[str, Any]) -> dict[str, Any]:
+        requested_model = str(payload.get("model") or DEFAULT_MODEL).strip()
+        if not requested_model.lower().startswith("gemini-"):
+            return {
+                "error": "AGENT_MODEL_UNSUPPORTED",
+                "reply": "Agent mode currently requires a Gemini model. Select a Gemini model and retry.",
+            }
+
+        _load_env_once()
+        custom_api_key = str(payload.get("customApiKey") or "").strip()
+        api_key = custom_api_key or os.getenv("GEMINI_API_KEY", "").strip()
+        if not api_key or api_key == "your_key_here":
+            return {
+                "error": "API_KEY_MISSING",
+                "reply": "Agent mode needs a Gemini API key. Configure one in Settings and retry.",
+            }
+
+        raw_thread_id = str(payload.get("threadId") or uuid.uuid4().hex)
+        thread_slug = re.sub(r"[^a-zA-Z0-9_-]", "_", raw_thread_id)[:48] or "chat"
+        thread_suffix = uuid.uuid5(uuid.NAMESPACE_URL, raw_thread_id).hex[:12]
+        workspace_root = (DEFAULT_WORKSPACE_DIR / "chat_sessions").resolve()
+        workspace_dir = (workspace_root / f"{thread_slug}-{thread_suffix}").resolve()
+        if workspace_root not in workspace_dir.parents:
+            return {
+                "error": "AGENT_WORKSPACE_INVALID",
+                "reply": "The chat workspace path is not contained in the configured workspace.",
+            }
+
+        message = str(payload.get("message") or "")
+        attachment_parts: list[str] = []
+        attachments = payload.get("attachments") or []
+        if isinstance(attachments, list):
+            remaining_chars = 20_000
+            for attachment in attachments:
+                if not isinstance(attachment, dict):
+                    continue
+                attachment_type = str(attachment.get("type") or "")
+                if attachment_type.startswith("image/"):
+                    return {
+                        "error": "AGENT_IMAGE_UNSUPPORTED",
+                        "reply": "Agent mode currently supports text attachments, not images. Switch to Chat mode to discuss an image.",
+                    }
+                content = attachment.get("content")
+                if not isinstance(content, str) or not content or remaining_chars <= 0:
+                    continue
+                name = str(attachment.get("name") or "attached file")
+                clipped_content = content[:remaining_chars]
+                attachment_parts.append(
+                    f"[Attached file: {name}]\n{clipped_content}"
+                )
+                remaining_chars -= len(clipped_content)
+
+        if attachment_parts:
+            message = "\n\n".join(attachment_parts + [message])
+
+        raw_history = payload.get("history")
+        history = (
+            [item for item in raw_history if isinstance(item, dict)][-8:]
+            if isinstance(raw_history, list)
+            else []
+        )
+        history.append({"role": "user", "content": message})
+
+        thinking_level = str(payload.get("thinkingLevel") or "Medium")
+        thinking_levels = {"Basic": "LOW", "Medium": "MEDIUM", "Expert": "HIGH"}
+        try:
+            workspace_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            logging.exception("Could not create agent chat workspace.")
+            return {
+                "error": "AGENT_WORKSPACE_FAILED",
+                "reply": f"Could not create this chat's workspace: {exc}",
+            }
+
+        agent = ZenoAgent(
+            permission_dialog_callback=self._chat_permission_dialog,
+            confirm_dialog_callback=self._chat_overwrite_confirmation,
+        )
+        agent.thinking_level = thinking_levels.get(thinking_level, "MEDIUM")
+
+        previous_workspace = get_active_project_dir()
+        try:
+            set_active_project_dir(workspace_dir, restrict_reads=True)
+            reply, input_tokens, output_tokens = agent._run_gemini_sdk_loop(
+                model_name=requested_model,
+                api_key=api_key,
+                messages_history=history,
+                original_user_prompt=message,
+                is_agentic_mode=True,
+                tool_catalog=CHAT_AGENT_TOOLS,
+                agentic_instructions=(
+                    "You are the user's chat-side task agent. Complete requests by using only "
+                    "the tools exposed in this request. Do not claim that an action succeeded "
+                    "unless its tool result confirms success. Keep all file reads and writes "
+                    "inside this chat's workspace. You may research with web_search and "
+                    "fetch_webpage_content; when using them, cite source URLs and never invent "
+                    "sources or current facts. Do not use shell, package installation, git, or "
+                    "background services. If permission is denied or a tool fails, explain the "
+                    "actual result and offer a safe next step. Combine independent tool calls "
+                    "where possible, avoid repeating a failed tool call without changing its "
+                    "inputs, and keep intermediate reasoning concise."
+                ),
+                max_steps=24,
+                max_output_tokens={
+                    "Basic": 1024,
+                    "Medium": 1280,
+                    "Expert": 1536,
+                }.get(thinking_level, 1280),
+            )
+        except Exception as exc:
+            logging.exception("Agentic chat failed.")
+            return {
+                "error": "AGENT_EXECUTION_FAILED",
+                "reply": f"Agent mode could not complete this request: {exc}",
+                "toolsUsed": list(dict.fromkeys(agent.tools_used)),
+            }
+        finally:
+            set_active_project_dir(previous_workspace)
+
+        return {
+            "reply": reply,
+            "inputTokens": input_tokens,
+            "outputTokens": output_tokens,
+            "thinkingLevel": thinking_level,
+            "modelUsed": requested_model,
+            "toolsUsed": list(dict.fromkeys(agent.tools_used)),
+        }
+
+    def _chat_jarvis(self, payload: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """
+        Unified Jarvis chat engine: combines full tool usage (JARVIS_TOOLS),
+        Orchid safety auditing, Gladiolus file verification, multimodal attachments,
+        and 3-tier thinking (Basic / Medium / Expert) into the normal chat flow.
+        Returns None if it cannot run and should fall back to single-turn chat.
+        """
+        requested_model = str(payload.get("model") or DEFAULT_MODEL).strip()
+        if not requested_model.lower().startswith("gemini-"):
+            return None
+
+        _load_env_once()
+        custom_api_key = str(payload.get("customApiKey") or "").strip()
+        api_key = custom_api_key or os.getenv("GEMINI_API_KEY", "").strip()
+        if not api_key or api_key == "your_key_here":
+            return None
+
+        message = str(payload.get("message") or "")
+        attachment_parts: list[str] = []
+        image_parts: list[dict[str, Any]] = []
+        attachments = payload.get("attachments") or []
+        if isinstance(attachments, list):
+            remaining_chars = 24_000
+            for att in attachments:
+                if not isinstance(att, dict):
+                    continue
+                att_type = str(att.get("type") or "")
+                att_b64 = str(att.get("base64") or "")
+                if att_type.startswith("image/") and att_b64:
+                    raw_b64 = re.sub(r"^data:image/[a-zA-Z0-9.+-]+;base64,", "", att_b64)
+                    image_parts.append({"data": raw_b64, "mime_type": att_type})
+                    continue
+                content = att.get("content")
+                if isinstance(content, str) and content and remaining_chars > 0:
+                    name = str(att.get("name") or "attached file")
+                    clipped = content[:remaining_chars]
+                    attachment_parts.append(f"[Attached file: {name}]\n{clipped}")
+                    remaining_chars -= len(clipped)
+
+        if attachment_parts:
+            message = "\n\n".join(attachment_parts + ([message] if message else []))
+
+        raw_history = payload.get("history")
+        history = (
+            [item for item in raw_history if isinstance(item, dict)][-10:]
+            if isinstance(raw_history, list)
+            else []
+        )
+        history.append({"role": "user", "content": message})
+
+        thinking_level = str(payload.get("thinkingLevel") or "Auto")
+        if thinking_level == "Auto":
+            thinking_level = self.classify_thinking_tier(str(payload.get("message") or ""), history[:-1], attachments)
+        elif thinking_level not in ("Basic", "Medium", "Expert"):
+            thinking_level = "Medium"
+
+        tier_config = {
+            "Basic": {
+                "sdk_level": "LOW",
+                "max_steps": 6,
+                "max_tokens": 1536,
+                "guidance": (
+                    "Tier: BASIC (Fast Jarvis). Be concise, direct, and fast. "
+                    "Use tools only when clearly needed and finish in minimal steps."
+                ),
+            },
+            "Medium": {
+                "sdk_level": "MEDIUM",
+                "max_steps": 15,
+                "max_tokens": 3072,
+                "guidance": (
+                    "Tier: MEDIUM (Balanced Jarvis). Think step-by-step, use tools proactively "
+                    "to inspect, verify, or execute tasks, and provide clear actionable results."
+                ),
+            },
+            "Expert": {
+                "sdk_level": "HIGH",
+                "max_steps": 30,
+                "max_tokens": 6144,
+                "guidance": (
+                    "Tier: EXPERT (Deep Jarvis). Perform thorough multi-angle analysis, "
+                    "use tools to gather complete evidence, verify edge cases and outputs, "
+                    "and deliver comprehensive, accurate results."
+                ),
+            },
+        }[thinking_level]
+
+        workspace_dir = DEFAULT_WORKSPACE_DIR.resolve()
+        workspace_dir.mkdir(parents=True, exist_ok=True)
+
+        agent = ZenoAgent(
+            permission_dialog_callback=self._chat_permission_dialog,
+            confirm_dialog_callback=self._chat_overwrite_confirmation,
+        )
+        agent.thinking_level = tier_config["sdk_level"]
+
+        from zeno.tools.router import select_tools_for_turn
+
+        pinned_tools = payload.get("pinnedTools")
+        if not isinstance(pinned_tools, list):
+            pinned_tools = []
+        routed_tools, resolved_pinned = select_tools_for_turn(
+            user_message=message,
+            history=history,
+            thinking_level=thinking_level,
+            pinned_tools=[str(t) for t in pinned_tools],
+            available_pool=JARVIS_TOOLS,
+        )
+
+        pinned_note = ""
+        if resolved_pinned:
+            pinned_note = (
+                f"\n\nUSER-ATTACHED TOOLS: The user explicitly attached these tools for consideration: "
+                f"{', '.join(resolved_pinned)}. Keep them in mind and use them only if needed to complete the task."
+            )
+
+        jarvis_instructions = (
+            f"You are Zeno Jarvis, a fast, capable local AI assistant on the user's system. "
+            f"{tier_config['guidance']}\n"
+            "You have direct access to system, file, web, Python, shell, screen, clipboard, "
+            "desktop, image, browser, database, messaging, utility, and persistent memory tools. "
+            "If you need a specialized tool not currently loaded, call `discover_tools(query)` to search "
+            "and unlock it from the full catalog. Only claim an action succeeded when its tool result confirms it. "
+            "Orchid safety checks protect destructive operations; if an action is blocked or denied, "
+            "explain why and offer a safe alternative. When creating or editing code/files, write complete, "
+            "working implementations with no stubs or placeholders."
+            f"{pinned_note}"
+        )
+
+        previous_workspace = get_active_project_dir()
+        self._active_chat_agent = agent
+        try:
+            set_active_project_dir(workspace_dir, restrict_reads=False)
+            reply, input_tokens, output_tokens = agent._run_gemini_sdk_loop(
+                model_name=requested_model,
+                api_key=api_key,
+                messages_history=history,
+                original_user_prompt=message,
+                is_agentic_mode=True,
+                tool_catalog=routed_tools,
+                agentic_instructions=jarvis_instructions,
+                max_steps=tier_config["max_steps"],
+                max_output_tokens=tier_config["max_tokens"],
+                extra_user_parts=image_parts or None,
+                mentality=thinking_level,
+                allow_tool_discovery=True,
+            )
+        except AgentTaskCancelled:
+            return {
+                "reply": "Generation stopped by user.",
+                "stopped": True,
+                "inputTokens": 0,
+                "outputTokens": 0,
+                "thinkingLevel": thinking_level,
+                "modelUsed": requested_model,
+                "toolsUsed": list(dict.fromkeys(agent.tools_used)),
+            }
+        except Exception as exc:
+            logging.warning("Jarvis tool loop failed, falling back to single-turn chat: %s", exc)
+            return None
+        finally:
+            if self._active_chat_agent is agent:
+                self._active_chat_agent = None
+            set_active_project_dir(previous_workspace)
+
+        if not reply or not reply.strip():
+            return None
+
+        self._trigger_background_memory_extraction(history, message, reply, api_key, requested_model)
+        result: dict[str, Any] = {
+            "reply": reply,
+            "inputTokens": input_tokens,
+            "outputTokens": output_tokens,
+            "thinkingLevel": thinking_level,
+            "modelUsed": requested_model,
+            "toolsUsed": list(dict.fromkeys(agent.tools_used)),
+        }
+        if agent.last_verification and agent.last_verification.get("checked_files"):
+            result["verified"] = bool(agent.last_verification.get("verified"))
+            result["verificationSummary"] = agent.last_verification.get("summary", "")
+        return result
 
     def chat(self, payload: dict[str, Any]) -> dict[str, Any]:
         """
@@ -693,11 +1175,23 @@ class ZenoDesktopApi:
         message = payload.get("message", "")
         history = payload.get("history", [])
         requested_model = (payload.get("model", "") or DEFAULT_MODEL).strip()
-        thinking_level = payload.get("thinkingLevel", "Medium")
         custom_api_key = payload.get("customApiKey", "")
         mode = payload.get("mode", "chat")
         attachments = payload.get("attachments", [])
-        load_dotenv(dotenv_path=ENV_FILE_PATH, override=True)
+        thinking_level = payload.get("thinkingLevel", "Auto")
+        if thinking_level == "Auto":
+            thinking_level = self.classify_thinking_tier(message, history, attachments)
+        _load_env_once()
+        if mode != "title":
+            self._chat_stop_requested = False
+        if mode == "agentic":
+            return self._chat_agentic(payload)
+        if mode == "chat" and payload.get("toolsEnabled", True) and requested_model.lower().startswith("gemini-"):
+            jarvis_res = self._chat_jarvis(payload)
+            if jarvis_res is not None:
+                return jarvis_res
+        if self._chat_stop_requested and mode != "title":
+            return {"reply": "Generation stopped by user.", "stopped": True}
 
         # Automatic live web search & website inspection enrichment
         url_matches = re.findall(
@@ -705,7 +1199,8 @@ class ZenoDesktopApi:
             message,
             re.IGNORECASE,
         )
-        if url_matches:
+        tools_used = []
+        if url_matches and mode != "title":
             target_site = url_matches[0]
             try:
                 from zeno.tools.web_tools import fetch_webpage_content
@@ -718,45 +1213,101 @@ class ZenoDesktopApi:
                         f"Page Content:\n{web_res.get('content')}\n"
                         f"[End of Live Web Inspection. Use the verified information above to provide a complete, informative answer.]\n"
                     )
+                    tools_used.append("inspect_webpage")
                 elif web_res.get("fallback_search"):
                     message += f"\n\n[Web Search Results for {target_site}]:\n{web_res.get('fallback_search')}\n"
+                    tools_used.append("web_search")
             except Exception as e:
                 logger.warning("Automatic webpage inspection failed: %s", e)
-        elif any(k in message.lower() for k in ["search the web", "search online", "latest info on", "duckduckgo", "google search"]):
+
+        # Proactive web research / search intent
+        is_search_intent = mode != "title" and bool(re.search(
+            r"(?i)(?:search|research|find link|find links|get link|look up|google|browse|latest info|documentation for|what is|who is|where is)",
+            message
+        ))
+        if is_search_intent and not url_matches:
             try:
                 from zeno.tools.web_tools import web_search
-                clean_q = re.sub(r"(?i)^(search the web for|search online for|search for|google|browse)\s*", "", message).strip()
-                s_results = web_search(clean_q or message, max_results=4)
+                clean_q = re.sub(
+                    r"(?i)^(?:please\s+)?(?:can you\s+)?(?:make a\s+|do a\s+)?(?:research|web search|search online|search the web|search for|search|google|look up|find links? for|get links? for)\s*",
+                    "",
+                    message,
+                )
+                clean_q = re.sub(r"(?i)^(?:and\s+)?(?:send it back to me|give me the link|tell me about)\s*", "", clean_q).strip()
+                target_q = clean_q if len(clean_q) > 2 else message
+                s_results = web_search(target_q, max_results=5)
                 if s_results:
-                    snippets = "\n".join(f"- {r.get('title')} ({r.get('url')}): {r.get('snippet')}" for r in s_results)
-                    message += f"\n\n[Live Web Search Grounding for '{clean_q}']:\n{snippets}\n"
+                    snippets = "\n\n".join(
+                        f"{i+1}. [{r.get('title')}]({r.get('url')})\n   {r.get('snippet')}"
+                        for i, r in enumerate(s_results)
+                    )
+                    message += (
+                        f"\n\n[Live Verified Web Search Results for '{target_q}']:\n{snippets}\n\n"
+                        "IMPORTANT INSTRUCTION: Use the verified live links above to provide a straight, direct, comprehensive answer immediately with actual markdown links [Title](URL). Do NOT say you will search now. Output the final answer straight away."
+                    )
+                    tools_used.append("web_search")
             except Exception as e:
                 logger.warning("Automatic web search failed: %s", e)
+
+        # Proactive memory intent detection & safe updating
+        is_mem_intent = mode != "title" and bool(re.search(
+            r"(?i)(?:i am \d+ years old|my age is|remember that|save to memory|update your memory|keep in mind that|my name is)",
+            message
+        ))
+        if is_mem_intent:
+            try:
+                from zeno.memory import update_or_append_fact
+                fact_clean = re.sub(
+                    r"(?i)^(?:please\s+)?(?:remember that|save to memory|update your memory|keep in mind that)\s*",
+                    "",
+                    message
+                ).strip()
+                target_fact = fact_clean if fact_clean else message
+                if update_or_append_fact(target_fact):
+                    message += f"\n\n[Persistent Memory Updated]: Successfully saved '{target_fact}' into your memory profile without modifying any other memories."
+                    tools_used.append("save_memory")
+                else:
+                    message += f"\n\n[Persistent Memory Save Failed]: Could not save '{target_fact}'. Do not claim it was remembered."
+            except Exception as e:
+                logger.warning("Automatic memory update failed: %s", e)
+                message += "\n\n[Persistent Memory Save Failed]: The memory update could not be saved. Do not claim it was remembered."
 
         # 1. Non-Gemini models routing (Claude, OpenRouter, OpenAI, Groq)
         if "claude" in requested_model.lower():
             claude_key = (custom_api_key if custom_api_key else os.getenv("ANTHROPIC_API_KEY", "")).strip()
             if not claude_key:
                 return {"error": "API_KEY_MISSING", "reply": "Anthropic Claude API key missing. Please configure it in Settings."}
-            return self._call_anthropic_chat(claude_key, requested_model, history, message, attachments)
+            res = self._call_anthropic_chat(claude_key, requested_model, history, message, attachments)
+            if res and not res.get("error") and res.get("reply") and mode != "title":
+                self._trigger_background_memory_extraction(history, message, res["reply"])
+            return res
 
         elif "openrouter" in requested_model.lower():
             openrouter_key = (custom_api_key if custom_api_key else os.getenv("OPENROUTER_API_KEY", "")).strip()
             if not openrouter_key:
                 return {"error": "API_KEY_MISSING", "reply": "OpenRouter API key missing. Please configure it in Settings."}
-            return self._call_openai_compat_chat("https://openrouter.ai/api/v1/chat/completions", openrouter_key, requested_model, history, message)
+            res = self._call_openai_compat_chat("https://openrouter.ai/api/v1/chat/completions", openrouter_key, requested_model, history, message)
+            if res and not res.get("error") and res.get("reply") and mode != "title":
+                self._trigger_background_memory_extraction(history, message, res["reply"])
+            return res
 
         elif any(requested_model.lower().startswith(x) for x in ["gpt", "o3"]):
             openai_key = (custom_api_key if custom_api_key else os.getenv("OPENAI_API_KEY", "")).strip()
             if not openai_key:
                 return {"error": "API_KEY_MISSING", "reply": "OpenAI API key missing. Please configure it in Settings."}
-            return self._call_openai_compat_chat("https://api.openai.com/v1/chat/completions", openai_key, requested_model, history, message)
+            res = self._call_openai_compat_chat("https://api.openai.com/v1/chat/completions", openai_key, requested_model, history, message)
+            if res and not res.get("error") and res.get("reply") and mode != "title":
+                self._trigger_background_memory_extraction(history, message, res["reply"])
+            return res
 
         elif any(requested_model.lower().startswith(x) for x in ["llama", "mixtral"]):
             groq_key = (custom_api_key if custom_api_key else os.getenv("GROQ_API_KEY", "")).strip()
             if not groq_key:
                 return {"error": "API_KEY_MISSING", "reply": "Groq API key missing. Please configure it in Settings."}
-            return self._call_openai_compat_chat("https://api.groq.com/openai/v1/chat/completions", groq_key, requested_model, history, message)
+            res = self._call_openai_compat_chat("https://api.groq.com/openai/v1/chat/completions", groq_key, requested_model, history, message)
+            if res and not res.get("error") and res.get("reply") and mode != "title":
+                self._trigger_background_memory_extraction(history, message, res["reply"])
+            return res
 
         # 2. Gemini models
         target_key = custom_api_key.strip() if custom_api_key else os.getenv("GEMINI_API_KEY", "").strip()
@@ -767,10 +1318,15 @@ class ZenoDesktopApi:
             }
 
         is_agentic = mode == "agentic"
-        memory_block = format_memory_for_prompt()
+        memory_block = "" if mode == "title" else format_memory_for_prompt()
         system_instruction = (
-            f"{ORCHID_SYSTEM_PROMPT}{memory_block}"
-            f"{' You are in Agentic Worker mode. Break down tasks into numbered action steps and execute them using available tools. You are supervised by Zeno Orchid.' if is_agentic else ' If asked for a complex multi-step agentic task on the system or files, present a clear step-by-step plan that can be delegated to the agentic worker.'}"
+            "Generate a short, descriptive title for the user's item. Return only the title, 3 to 8 words, "
+            "without quotes, numbering, explanation, or trailing punctuation."
+            if mode == "title"
+            else (
+                f"{ORCHID_SYSTEM_PROMPT}{memory_block}"
+                f"{' You are in Agentic Worker mode. Break down tasks into numbered action steps and execute them using available tools. You are supervised by Zeno Orchid.' if is_agentic else ' If asked for a complex multi-step agentic task on the system or files, present a clear step-by-step plan that can be delegated to the agentic worker.'}"
+            )
         )
 
         # Order of Gemini models to try: user's selected model first!
@@ -785,10 +1341,24 @@ class ZenoDesktopApi:
         for current_primary in models_to_try:
             candidates = self.GEMINI_MODEL_CANDIDATES.get(current_primary, [current_primary])
             for candidate in candidates:
-                res = self._execute_gemini_turn(target_key, candidate, system_instruction, history, message, attachments, thinking_level)
+                res = self._execute_gemini_turn(
+                    target_key,
+                    candidate,
+                    system_instruction,
+                    history,
+                    message,
+                    attachments,
+                    "Basic" if mode == "title" else thinking_level,
+                    use_search=mode != "title",
+                )
                 if not res.get("error"):
                     # Success!
                     res["modelUsed"] = current_primary
+                    if tools_used:
+                        existing = res.get("toolsUsed", [])
+                        res["toolsUsed"] = list(dict.fromkeys(existing + tools_used))
+                    if mode != "title" and res.get("reply"):
+                        self._trigger_background_memory_extraction(history, message, res["reply"], target_key, candidate)
                     return res
 
                 # Check error type
@@ -796,9 +1366,9 @@ class ZenoDesktopApi:
                 last_error = res.get("error", "")
                 is_retryable = any(
                     x in err_msg for x in [
-                        "503", "unavailable", "high demand", "service unavailable",
+                        "503", "504", "deadline", "unavailable", "high demand", "service unavailable",
                         "429", "quota", "exhausted", "rate limit", "overloaded",
-                        "404", "not found"
+                        "404", "not found", "timeout", "timed out"
                     ]
                 )
                 if is_retryable:
@@ -835,13 +1405,17 @@ class ZenoDesktopApi:
         message: str,
         attachments: list[dict[str, Any]],
         thinking_level: str = "Medium",
+        use_search: bool = True,
     ) -> dict[str, Any]:
         """Attempt a turn via google-genai SDK, with automatic REST fallback."""
         try:
             from google import genai
             from google.genai import types
 
-            client = genai.Client(api_key=api_key)
+            if hasattr(types, "HttpOptions"):
+                client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=90_000))
+            else:
+                client = genai.Client(api_key=api_key)
 
             contents: list[Any] = []
             if isinstance(history, list):
@@ -889,22 +1463,45 @@ class ZenoDesktopApi:
 
             contents.append(types.Content(role="user", parts=user_parts))
 
-            # Try with Google Search grounding tool, falling back to standard config if model/key rejects it
-            try:
+            # Scale tokens and system directive according to thinking level
+            token_limits = {"Basic": 1024, "Medium": 2048, "Expert": 4096}
+            max_tokens = token_limits.get(thinking_level, 2048)
+
+            thinking_guidance = {
+                "Basic": "\n[Mode: Basic / Fast. Be concise, direct, proactive, and quick to the point.]",
+                "Medium": "\n[Mode: Medium / Balanced. Provide thoughtful step-by-step reasoning and actionable details.]",
+                "Expert": "\n[Mode: Expert / Deep. Provide thorough, deep multi-perspective analysis, verify edge cases, and ensure comprehensive accuracy.]",
+            }.get(thinking_level, "")
+
+            effective_system = system_instruction + thinking_guidance
+
+            # Use grounding for chat when supported; title generation stays offline from tools.
+            if use_search:
+                try:
+                    config = types.GenerateContentConfig(
+                        system_instruction=effective_system,
+                        max_output_tokens=max_tokens,
+                        tools=[types.Tool(google_search=types.GoogleSearch())],
+                    )
+                    response = client.models.generate_content(
+                        model=model,
+                        contents=contents,
+                        config=config,
+                    )
+                except Exception:
+                    config = types.GenerateContentConfig(
+                        system_instruction=effective_system,
+                        max_output_tokens=max_tokens,
+                    )
+                    response = client.models.generate_content(
+                        model=model,
+                        contents=contents,
+                        config=config,
+                    )
+            else:
                 config = types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    max_output_tokens=2048,
-                    tools=[types.Tool(google_search=types.GoogleSearch())],
-                )
-                response = client.models.generate_content(
-                    model=model,
-                    contents=contents,
-                    config=config,
-                )
-            except Exception:
-                config = types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    max_output_tokens=2048,
+                    system_instruction=effective_system,
+                    max_output_tokens=max_tokens,
                 )
                 response = client.models.generate_content(
                     model=model,
@@ -936,7 +1533,13 @@ class ZenoDesktopApi:
                         reply_text = f"Found relevant search sources: {', '.join(chunks)}"
 
             if not reply_text:
-                reply_text = "I received and analyzed your request. Please let me know how you would like me to assist you with this."
+                return {
+                    "error": "NO_RESPONSE",
+                    "reply": "The model returned an empty response. Please retry your message.",
+                    "inputTokens": 0,
+                    "outputTokens": 0,
+                    "modelUsed": model,
+                }
 
             usage = getattr(response, "usage_metadata", None)
             in_tokens = getattr(usage, "prompt_token_count", 38) or 38
@@ -947,6 +1550,7 @@ class ZenoDesktopApi:
                 "inputTokens": in_tokens,
                 "outputTokens": out_tokens,
                 "modelUsed": model,
+                "thinkingLevel": thinking_level,
             }
         except Exception as exc:
             return self._fallback_rest_chat(api_key, model, system_instruction, history, message, attachments)
@@ -1019,14 +1623,23 @@ class ZenoDesktopApi:
                     parts = candidates[0].get("content", {}).get("parts", [])
                     reply = "".join(p.get("text", "") for p in parts)
                     usage = data.get("usageMetadata", {})
+                    if not reply.strip():
+                        return {
+                            "error": "NO_RESPONSE",
+                            "reply": "The model returned an empty response. Please retry your message.",
+                        }
                     return {
-                        "reply": reply or "Task completed.",
+                        "reply": reply,
                         "inputTokens": usage.get("promptTokenCount", 40),
                         "outputTokens": usage.get("candidatesTokenCount", 90),
                         "modelUsed": model,
                     }
 
-            return {"reply": "Task completed.", "inputTokens": 30, "outputTokens": 60, "modelUsed": model}
+            return {
+                "error": "NO_RESPONSE",
+                "reply": "The model returned no response. Please retry your message.",
+                "modelUsed": model,
+            }
         except urllib.error.HTTPError as http_err:
             try:
                 err_body = http_err.read().decode("utf-8")
@@ -1073,8 +1686,13 @@ class ZenoDesktopApi:
                 choice = data.get("choices", [{}])[0]
                 reply = choice.get("message", {}).get("content", "")
                 usage = data.get("usage", {})
+                if not reply.strip():
+                    return {
+                        "error": "NO_RESPONSE",
+                        "reply": "The model returned an empty response. Please retry your message.",
+                    }
                 return {
-                    "reply": reply or "Task completed.",
+                    "reply": reply,
                     "inputTokens": usage.get("prompt_tokens", 40),
                     "outputTokens": usage.get("completion_tokens", 80),
                     "modelUsed": model,
@@ -1087,6 +1705,38 @@ class ZenoDesktopApi:
                 "outputTokens": 0,
                 "modelUsed": model,
             }
+
+    def _trigger_background_memory_extraction(
+        self,
+        history: list[dict[str, Any]],
+        user_message: str,
+        reply: str,
+        api_key: str = "",
+        model: str = DEFAULT_MODEL,
+    ) -> None:
+        """Launch an asynchronous background daemon thread to evaluate dialogue for permanent facts."""
+        if not is_dialogue_substantive_for_memory(user_message):
+            return
+
+        conversation_snapshot = list(history) + [
+            {"role": "user", "content": user_message},
+            {"role": "assistant", "content": reply},
+        ]
+
+        def _worker():
+            try:
+                res = extract_and_save_dialogue_memory(
+                    messages=conversation_snapshot,
+                    api_key=api_key,
+                    model=model,
+                )
+                if res.get("saved"):
+                    logger.info("Background dialogue memory extraction saved facts: %s", res.get("facts_saved"))
+            except Exception as exc:
+                logger.debug("Background dialogue memory extraction failed: %s", exc)
+
+        t = threading.Thread(target=_worker, name="zeno-memory-extraction", daemon=True)
+        t.start()
 
     def _call_anthropic_chat(
         self,
@@ -1124,8 +1774,13 @@ class ZenoDesktopApi:
                 content = data.get("content", [{}])
                 reply = "".join(c.get("text", "") for c in content if c.get("type") == "text")
                 usage = data.get("usage", {})
+                if not reply.strip():
+                    return {
+                        "error": "NO_RESPONSE",
+                        "reply": "The model returned an empty response. Please retry your message.",
+                    }
                 return {
-                    "reply": reply or "Task completed.",
+                    "reply": reply,
                     "inputTokens": usage.get("input_tokens", 40),
                     "outputTokens": usage.get("output_tokens", 80),
                     "modelUsed": model,
@@ -1154,7 +1809,7 @@ class ZenoDesktopApi:
         if not messages or len(messages) <= 2:
             return {"error": "Not enough messages to compact", "summary": "", "compactedCount": 0}
 
-        load_dotenv(dotenv_path=ENV_FILE_PATH, override=True)
+        _load_env_once()
         target_key = custom_api_key.strip() if custom_api_key else os.getenv("GEMINI_API_KEY", "").strip()
 
         # Build conversation text transcript to compact
@@ -1178,7 +1833,7 @@ class ZenoDesktopApi:
             "2. Extract and preserve: Primary goals & requirements, exact technical decisions/architecture, files created/edited/read, tools used, specific code/variable names, and user preferences.\n"
             "3. State the exact current working status and next steps.\n\n"
             "Output format strictly as markdown:\n"
-            "### 🧠 Compacted Conversation Memory\n"
+            "### Compacted Conversation Memory\n"
             "- **Primary Objective**: <clear statement of what was being built or discussed>\n"
             "- **Key Decisions & Constraints**: <bulleted list of specific architectural choices, user instructions, preferences>\n"
             "- **Files, Code & Artifacts**: <specific file paths modified/created, tools invoked, key parameters>\n"
@@ -1218,7 +1873,7 @@ class ZenoDesktopApi:
             if response is None:
                 raise RuntimeError("All candidate models failed for compaction")
 
-            summary = response.text or "### 🧠 Compacted Conversation Memory\n- Core conversation context preserved."
+            summary = response.text or "### Compacted Conversation Memory\n- Core conversation context preserved."
             estimated_saved_tokens = max(0, int(len(transcript_text) / 4) - int(len(summary) / 4))
             return {
                 "summary": summary,
@@ -1249,623 +1904,82 @@ class ZenoDesktopApi:
                         files_mentioned.add(clean_w)
 
         summary_parts = [
-            "### 🧠 Compacted Conversation Memory",
+            "### Compacted Conversation Memory",
             f"- **Primary Objective**: {'; '.join(user_requests[:3]) if user_requests else 'Technical assistance and development'}",
             f"- **Files & State**: {', '.join(sorted(files_mentioned)[:8]) if files_mentioned else 'Workspace code files'}",
             "- **Context Note**: Historical turns summarized to reduce token overhead while retaining active milestone context and instructions.",
         ]
         return "\n".join(summary_parts)
 
-    def create_agent_plan(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """
-        Zeno Orchid generates a dynamic complexity-graded plan.
-        Always prepends Step 0: create project subfolder.
-        Returns sessionId, sessionWorkspace, and projectFolder.
-        """
-        task = payload.get("task") or payload.get("message", "")
-        model = payload.get("model", DEFAULT_MODEL)
-        custom_key = payload.get("customApiKey", "")
-        session_id = payload.get("sessionId", "")
-
-        load_dotenv(dotenv_path=ENV_FILE_PATH, override=True)
-        api_key = custom_key.strip() if custom_key else os.getenv("GEMINI_API_KEY", "").strip()
-
-        # Create isolated session workspace
-        import uuid, re as _re
-        if not session_id:
-            session_id = f"session_{uuid.uuid4().hex[:8]}"
-        session_dir = SESSIONS_DIR / session_id
-        session_dir.mkdir(parents=True, exist_ok=True)
-
-        # Derive project folder name from task (slugified)
-        slug = _re.sub(r"[^a-zA-Z0-9]+", "_", task[:32].strip().lower()).strip("_") or "project"
-        project_folder = session_dir / slug
-        project_folder.mkdir(parents=True, exist_ok=True)
-
-        step0 = (
-            f"Zeno Bud: Create project folder '{slug}/' inside the session workspace "
-            f"({str(session_dir)}) and confirm it exists. ALL subsequent files for this "
-            f"task MUST be written inside {str(project_folder)} and nowhere else."
-        )
-
-        try:
-            plan = plan_task_with_observer(
-                task_description=task,
-                api_key=api_key,
-                model=model,
-            )
-            steps = plan.get("steps", [])
-            # Prepend the mandatory subfolder step
-            plan["steps"] = [step0] + steps
-            plan["sessionId"] = session_id
-            plan["sessionWorkspace"] = str(session_dir)
-            plan["projectFolder"] = str(project_folder)
-            return plan
-        except Exception as exc:
-            logging.error("Plan generation error: %s", exc)
-            from zeno.safety.observer import _build_default_plan
-            default_steps = _build_default_plan(task)
-            return {
-                "title": f"Execute: {task[:40]}",
-                "steps": [step0] + default_steps,
-                "safety_summary": "Zeno Orchid formulated an execution blueprint.",
-                "sessionId": session_id,
-                "sessionWorkspace": str(session_dir),
-                "projectFolder": str(project_folder),
-            }
-
-    def run_agent_task(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """
-        Execute one agentic step using ZenoAgent with real tool calling.
-        - Max 2 retries on retryable errors (SSL, 503, 429) with 10s / 20s waits.
-        - After 2 retries, tries next model. After all models, stops and sets canResume=True.
-        - Returns live_logs list so UI can display tool calls and retry notices.
-        - Checks abort signal before every retry/model switch.
-        - Includes canResume flag for when user needs to decide to continue or not.
-        """
-        message = payload.get("message", "")
-        model = payload.get("model", DEFAULT_MODEL)
-        history = payload.get("history", [])
-        custom_api_key = payload.get("customApiKey", "")
-        current_step = payload.get("currentStep", "")
-        plan_title = payload.get("planTitle", "")
-        step_index = payload.get("stepIndex", None)
-        total_steps = payload.get("totalSteps", None)
-        session_workspace = payload.get("sessionWorkspace", str(DEFAULT_WORKSPACE_DIR))
-        project_folder = payload.get("projectFolder", session_workspace)
-        revisit = payload.get("revisit", False)  # True = re-run without advancing
-
-        if not message and not current_step:
-            return {
-                "error": "NO_MESSAGE",
-                "reply": "No task was specified.",
-                "toolActions": [],
-                "live_logs": [],
-                "inputTokens": 0,
-                "outputTokens": 0,
-                "modelUsed": model,
-            }
-
-        load_dotenv(dotenv_path=ENV_FILE_PATH, override=True)
-        target_key = (
-            custom_api_key.strip() if custom_api_key
-            else os.getenv("GEMINI_API_KEY", "").strip()
-        )
-
-        if not target_key or target_key == "your_key_here":
-            return {
-                "error": "API_KEY_MISSING",
-                "reply": "API key missing. Open Settings and add your API key.",
-                "toolActions": [],
-                "live_logs": [{"type": "error", "text": "API key missing"}],
-                "inputTokens": 0,
-                "outputTokens": 0,
-                "modelUsed": model,
-            }
-
-        # Clear any stale abort from a previous task start
-        if step_index == 0:
-            self._clear_abort()
-
-        # Build task prompt with project folder enforcement
-        if current_step:
-            step_header = f"Step {step_index + 1} of {total_steps}: " if step_index is not None and total_steps else ""
-            revisit_note = " NOTE: This is a REVISION run — fix any mistakes from the previous attempt at this step." if revisit else ""
-            task_prompt = (
-                f"Overall Project: {plan_title or message}\n"
-                f"Project Folder (ALL files MUST go here): {project_folder}\n"
-                f"Session Workspace: {session_workspace}\n"
-                f"Active Directive: {step_header}{current_step}{revisit_note}\n\n"
-                f"You are Zeno Bud, supervised by Zeno Orchid.\n"
-                f"EXECUTION REQUIREMENTS:\n"
-                f"1. ALL files MUST be saved inside: {project_folder}\n"
-                f"2. Use write_file, run_python, shell_run tools to do actual work.\n"
-                f"3. Write complete, production-ready code — NO placeholders or ellipsis.\n"
-                f"4. For shell commands: use 'python -m venv .venv', 'pip install ...', etc. as needed.\n"
-                f"5. For servers: start them, wait briefly, screenshot, then terminate the process.\n"
-                f"6. Verification: run tests, check outputs, confirm files exist before summarizing.\n"
-                f"7. Once done, provide a concise summary of exactly what was accomplished."
-            )
-        else:
-            task_prompt = (
-                f"{message}\n\n"
-                f"Project Folder (ALL files MUST go here): {project_folder}\n"
-                f"You are Zeno Bud. Use tools to actively complete this task."
-            )
-
-        tool_actions: list[str] = []
-        live_logs: list[dict[str, Any]] = []
-        status_info: dict[str, Any] = {"text": "Running", "in_tokens": 0, "out_tokens": 0}
-
-        def on_tool_used(line: str) -> None:
-            tool_actions.append(line)
-            live_logs.append({"type": "tool", "text": line, "ts": datetime.now().strftime("%H:%M:%S")})
-
-        def on_status_change(status: str, in_tok: int, out_tok: int) -> None:
-            status_info["text"] = status
-            status_info["in_tokens"] = in_tok
-            status_info["out_tokens"] = out_tok
-
-        def on_progress_update(current: str, next_step: str) -> None:
-            pass
-
-        # SSL / network error detection helper
-        RETRYABLE_SIGNATURES = [
-            "ssl", "eof", "connection", "wsarecv", "503", "429",
-            "unavailable", "rate limit", "quota", "exhausted",
-            "high demand", "overloaded", "timeout", "timed out",
-            "network", "socket", "broken pipe", "reset by peer",
-        ]
-
-        def is_retryable(err: str) -> bool:
-            el = err.lower()
-            return any(x in el for x in RETRYABLE_SIGNATURES)
-
-        # Build models-to-try list
-        all_models_to_try = [model]
-        for m in self.GEMINI_MODELS_ORDER:
-            if m not in all_models_to_try:
-                all_models_to_try.append(m)
-
-        MAX_RETRIES_PER_MODEL = 2
-        retry_waits = [10, 20]  # seconds
-        last_error = ""
-        last_reply = ""
-
-        for model_idx, model_candidate in enumerate(all_models_to_try):
-            # Check abort before trying each model
-            if self._check_abort():
-                live_logs.append({"type": "abort", "text": "Agent stopped by user.", "ts": datetime.now().strftime("%H:%M:%S")})
-                return {
-                    "error": "ABORTED",
-                    "reply": "Agent was stopped by the user.",
-                    "toolActions": tool_actions,
-                    "live_logs": live_logs,
-                    "inputTokens": status_info["in_tokens"],
-                    "outputTokens": status_info["out_tokens"],
-                    "modelUsed": model_candidate,
-                    "canResume": False,
-                    "aborted": True,
-                }
-
-            if model_idx > 0:
-                live_logs.append({
-                    "type": "model_switch",
-                    "text": f"Zeno Orchid: Switching to model {model_candidate} after exhausting {all_models_to_try[model_idx-1]}.",
-                    "ts": datetime.now().strftime("%H:%M:%S"),
-                })
-                logging.info("Orchid model switch -> %s", model_candidate)
-
-            for attempt in range(MAX_RETRIES_PER_MODEL + 1):
-                # Check abort before each attempt
-                if self._check_abort():
-                    live_logs.append({"type": "abort", "text": "Agent stopped by user.", "ts": datetime.now().strftime("%H:%M:%S")})
-                    return {
-                        "error": "ABORTED",
-                        "reply": "Agent was stopped by the user.",
-                        "toolActions": tool_actions,
-                        "live_logs": live_logs,
-                        "inputTokens": status_info["in_tokens"],
-                        "outputTokens": status_info["out_tokens"],
-                        "modelUsed": model_candidate,
-                        "canResume": False,
-                        "aborted": True,
-                    }
-
-                if attempt > 0:
-                    wait_secs = retry_waits[min(attempt - 1, len(retry_waits) - 1)]
-                    live_logs.append({
-                        "type": "retry",
-                        "text": f"Zeno Orchid: Retry {attempt}/{MAX_RETRIES_PER_MODEL} on {model_candidate} — waiting {wait_secs}s...",
-                        "wait_secs": wait_secs,
-                        "ts": datetime.now().strftime("%H:%M:%S"),
-                    })
-                    logging.info("Orchid retry %d/%d on %s — sleeping %ds", attempt, MAX_RETRIES_PER_MODEL, model_candidate, wait_secs)
-                    time.sleep(wait_secs)
-
-                    # Check abort again after sleep
-                    if self._check_abort():
-                        live_logs.append({"type": "abort", "text": "Agent stopped by user.", "ts": datetime.now().strftime("%H:%M:%S")})
-                        return {
-                            "error": "ABORTED",
-                            "reply": "Agent was stopped by the user.",
-                            "toolActions": tool_actions,
-                            "live_logs": live_logs,
-                            "inputTokens": status_info["in_tokens"],
-                            "outputTokens": status_info["out_tokens"],
-                            "modelUsed": model_candidate,
-                            "canResume": False,
-                            "aborted": True,
-                        }
-
-                agent = ZenoAgent(
-                    on_tool_used=on_tool_used,
-                    on_status_change=on_status_change,
-                    on_progress_update=on_progress_update,
-                )
-                agent.active_model = model_candidate
-                agent.auto_approve_safe = True
-                agent.auto_switch_enabled = False
-
-                # Seed history
-                if isinstance(history, list):
-                    compacted_anchor = None
-                    recent_items = []
-                    for h in history:
-                        content_str = h.get("content", "")
-                        if "Compacted Conversation Memory" in content_str:
-                            compacted_anchor = h
-                        else:
-                            recent_items.append(h)
-                    effective_history = ([compacted_anchor] if compacted_anchor else []) + recent_items[-6:]
-                    for h in effective_history:
-                        role = h.get("role", "user")
-                        content = h.get("content", "")
-                        if content:
-                            agent.history.append({
-                                "role": "user" if role == "user" else "assistant",
-                                "content": content,
-                            })
-
-                try:
-                    reply = agent.run_user_message(task_prompt, is_agentic_mode=True)
-                    last_reply = reply
-
-                    # Check if reply itself is an error message
-                    is_error_reply = any(x in reply.lower() for x in [
-                        "error communicating", "api_key_missing", "ssl", "eof",
-                        "503", "429", "service unavailable", "rate limit", "quota",
-                        "connection", "wsarecv", "timeout",
-                    ])
-                    if is_error_reply and attempt < MAX_RETRIES_PER_MODEL:
-                        last_error = reply
-                        live_logs.append({"type": "error", "text": f"Step error (will retry): {reply[:120]}", "ts": datetime.now().strftime("%H:%M:%S")})
-                        continue  # retry
-
-                    # Collect screenshots
-                    captured_screenshots: list[dict[str, Any]] = []
-                    for action_text in tool_actions:
-                        if "screenshots" in action_text or ".png" in action_text:
-                            m_match = re.search(r"screenshots[/\\\\]([^\s\)\"',]+\.png)", action_text)
-                            if m_match:
-                                img_name = m_match.group(1)
-                                img_path = SCREENSHOTS_DIR / img_name
-                                if img_path.exists():
-                                    try:
-                                        with open(img_path, "rb") as f:
-                                            b64 = base64.b64encode(f.read()).decode("utf-8")
-                                        captured_screenshots.append({
-                                            "name": img_name,
-                                            "path": str(img_path.resolve()),
-                                            "base64": f"data:image/png;base64,{b64}",
-                                        })
-                                    except Exception:
-                                        pass
-
-                    live_logs.append({"type": "done", "text": f"Step complete on {model_candidate}", "ts": datetime.now().strftime("%H:%M:%S")})
-
-                    return {
-                        "reply": reply,
-                        "inputTokens": status_info["in_tokens"],
-                        "outputTokens": status_info["out_tokens"],
-                        "modelUsed": model_candidate,
-                        "toolActions": tool_actions,
-                        "live_logs": live_logs,
-                        "screenshots": captured_screenshots,
-                        "canResume": False,
-                    }
-
-                except Exception as exc:
-                    last_error = str(exc)
-                    live_logs.append({
-                        "type": "error",
-                        "text": f"Exception on {model_candidate} attempt {attempt+1}: {last_error[:200]}",
-                        "ts": datetime.now().strftime("%H:%M:%S"),
-                    })
-                    if is_retryable(last_error) and attempt < MAX_RETRIES_PER_MODEL:
-                        continue  # retry
-                    break  # non-retryable or retries exhausted — try next model
-
-        # All models and retries exhausted — user must decide
-        live_logs.append({
-            "type": "exhausted",
-            "text": f"Zeno Orchid: All retry attempts and model fallbacks exhausted. Last error: {last_error[:200]}",
-            "ts": datetime.now().strftime("%H:%M:%S"),
-        })
-        return {
-            "error": last_error or "All models and retries exhausted.",
-            "reply": (
-                f"Zeno Orchid has exhausted all retry attempts and model fallbacks. "
-                f"Last error: {last_error or 'Unknown error'}. "
-                f"Type 'continue' to retry this step, or 'skip' to move to the next step."
-            ),
-            "inputTokens": status_info["in_tokens"],
-            "outputTokens": status_info["out_tokens"],
-            "modelUsed": model,
-            "toolActions": tool_actions,
-            "live_logs": live_logs,
-            "canResume": True,
-        }
-
-    def verify_step_completion(
-        self,
-        payload: dict[str, Any],
-    ) -> dict[str, Any]:
-        """
-        Ask Zeno Orchid (via AI) to verify a step was actually completed.
-        Checks for: file existence, test output, server response, etc.
-        Returns {verified: bool, reason: str, checks: list}.
-        """
-        step_text = payload.get("step_text", "")
-        step_output = payload.get("step_output", "")
-        project_folder = payload.get("project_folder", "")
-        custom_key = payload.get("customApiKey", "")
-
-        load_dotenv(dotenv_path=ENV_FILE_PATH, override=True)
-        api_key = custom_key.strip() if custom_key else os.getenv("GEMINI_API_KEY", "").strip()
-
-        # List files in project folder for context
-        files_summary = ""
-        if project_folder:
-            try:
-                pf = Path(project_folder)
-                if pf.exists():
-                    file_list = [str(p.relative_to(pf)) for p in sorted(pf.rglob("*")) if p.is_file()]
-                    files_summary = "Files present: " + ", ".join(file_list[:20]) if file_list else "No files found in project folder."
-            except Exception:
-                pass
-
-        if not api_key or api_key == "your_key_here":
-            # Heuristic check without AI
-            has_output = len(step_output.strip()) > 50
-            no_obvious_error = not any(x in step_output.lower() for x in ["traceback", "error:", "exception:", "failed"])
-            verified = has_output and no_obvious_error
-            return {
-                "verified": verified,
-                "reason": "Heuristic check (no API key): output present and no traceback detected.",
-                "checks": ["output_present", "no_traceback"],
-            }
-
-        verification_prompt = (
-            f"You are Zeno Orchid, the safety and quality guard. "
-            f"Determine whether the following task step was successfully completed based on the agent output and project state.\n\n"
-            f"Step directive: {step_text}\n\n"
-            f"Agent output:\n{step_output[:3000]}\n\n"
-            f"{files_summary}\n\n"
-            f"Answer ONLY with a JSON object like: {{\"verified\": true, \"reason\": \"...\", \"checks\": [\"...\"]}}\n"
-            f"Set verified=true only if the step is genuinely complete with no critical errors. "
-            f"Set verified=false if there are exceptions, missing files, or incomplete work."
-        )
-
-        try:
-            from google import genai
-            from google.genai import types
-            client = genai.Client(api_key=api_key)
-            response = client.models.generate_content(
-                model="gemini-2.5-flash-lite",
-                contents=verification_prompt,
-                config=types.GenerateContentConfig(max_output_tokens=512, temperature=0.1),
-            )
-            raw = (response.text or "").strip()
-            # Extract JSON from response
-            json_match = re.search(r"\{.*\}", raw, re.DOTALL)
-            if json_match:
-                result = json.loads(json_match.group())
-                return {
-                    "verified": bool(result.get("verified", False)),
-                    "reason": result.get("reason", ""),
-                    "checks": result.get("checks", []),
-                }
-        except Exception as exc:
-            logging.warning("Step verification AI call failed: %s", exc)
-
-        # Fallback heuristic
-        has_output = len(step_output.strip()) > 50
-        no_obvious_error = not any(x in step_output.lower() for x in ["traceback", "error:", "exception:", "failed", "ssl:"])
-        return {
-            "verified": has_output and no_obvious_error,
-            "reason": "Heuristic fallback: output present and no error keywords detected.",
-            "checks": ["output_length", "no_error_keywords"],
-        }
-
-    def run_agent_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """
-        Companion chat for the agent workspace — answers questions about what
-        Zeno Bud is building without interfering with the agent loop.
-        Uses the lightweight Gemini Flash model.
-        """
-        message = payload.get("message", "")
-        agent_context = payload.get("agentContext", "")
-        history = payload.get("history", [])
-        custom_key = payload.get("customApiKey", "")
-
-        load_dotenv(dotenv_path=ENV_FILE_PATH, override=True)
-        api_key = custom_key.strip() if custom_key else os.getenv("GEMINI_API_KEY", "").strip()
-
-        if not api_key or api_key == "your_key_here":
-            return {"error": "API_KEY_MISSING", "reply": "API key missing."}
-
-        system_prompt = (
-            f"{ORCHID_SYSTEM_PROMPT}\n\n"
-            f"You are the Zeno Agent Companion. You answer questions about the work Zeno Bud is doing. "
-            f"Be helpful, concise, and knowledgeable about the project context below.\n\n"
-            f"AGENT CONTEXT:\n{agent_context}\n"
-            if agent_context else
-            f"{ORCHID_SYSTEM_PROMPT}\nYou are the Zeno Agent Companion — a helpful assistant for questions about the project being built."
-        )
-
-        res = self._execute_gemini_turn(
-            api_key=api_key,
-            model="gemini-2.5-flash-lite",
-            system_instruction=system_prompt,
-            history=history,
-            message=message,
-            attachments=[],
-            thinking_level="Low",
-        )
-        return res
-
-    # -------------------------------------------------------------------------
-    # Autonomous Agent & Safety Observer Bridge
-    # -------------------------------------------------------------------------
-    def get_pending_approvals(self) -> list[dict[str, Any]]:
-        """Return list of actions currently awaiting human operator approval."""
-        try:
-            return list_pending_approvals()
-        except Exception as exc:
-            logging.error("Error fetching approvals: %s", exc)
-            return []
-
-    def decide_approval(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Approve or reject a pending risky action in the safety queue."""
-        approval_id = payload.get("approval_id", "")
-        approved = bool(payload.get("approved", False))
-        try:
-            success = decide_approval(approval_id, approved)
-            return {"status": "ok" if success else "not_found", "approval_id": approval_id, "approved": approved}
-        except Exception as exc:
-            return {"status": "error", "error": str(exc), "approval_id": approval_id}
-
-    def get_active_jobs(self) -> list[dict[str, Any]]:
-        """Return active background jobs running under JobSupervisor (Rule E & G)."""
-        try:
-            return self.job_supervisor.list_jobs()
-        except Exception as exc:
-            logging.error("Error fetching active jobs: %s", exc)
-            return []
-
-    def get_job_logs(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Return streaming stdout/stderr logs for a specific job."""
-        job_id = payload.get("job_id", "")
-        return {"logs": self.job_supervisor.get_job_logs(job_id)}
-
-    def cancel_background_job(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Cancel a running background job and terminate its entire process tree (Rule E)."""
-        job_id = payload.get("job_id", "")
-        try:
-            success = self.job_supervisor.stop_job(job_id)
-            return {"status": "cancelled" if success else "not_running", "job_id": job_id}
-        except Exception as exc:
-            return {"status": "error", "error": str(exc), "job_id": job_id}
-
-    def get_observer_dialogues(self, limit: int = 30) -> list[dict[str, Any]]:
-        """Return real-time safety dialogues between Zeno Bud and Zeno Orchid."""
-        try:
-            return get_recent_dialogues(limit=limit)
-        except Exception as exc:
-            logging.error("Error fetching Orchid dialogues: %s", exc)
-            return []
-
-    def get_action_audit_log(self, limit: int = 50) -> list[dict[str, Any]]:
-        """Return audited actions from SQLite safety action_log."""
-        try:
-            return get_recent_action_logs(limit=limit)
-        except Exception as exc:
-            logging.error("Error fetching action logs: %s", exc)
-            return []
-
-    def list_background_jobs(self, payload: Any = None, *args, **kwargs) -> list[dict[str, Any]]:
-        """Return active background jobs running under JobSupervisor."""
-        return self.get_active_jobs()
-
-    def get_safety_evaluations(self, payload: Any = None, *args, **kwargs) -> list[dict[str, Any]]:
-        """Return safety evaluations log."""
-        limit = 50
-        if isinstance(payload, dict):
-            limit = payload.get("limit", 50)
-        return self.get_action_audit_log(limit=limit)
-
-    def list_pending_approvals(self, payload: Any = None, *args, **kwargs) -> list[dict[str, Any]]:
-        """Return pending human review actions."""
-        return self.get_pending_approvals()
-
-    def get_user_memory(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
-        """Return user persistent memory."""
-        return {"memory": self.get_memory()}
-
-    def save_user_memory(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
-        """Save user persistent memory."""
-        content = payload.get("content", "") if isinstance(payload, dict) else str(payload or "")
-        success = self.save_memory(content)
-        return {"ok": success}
-
-    def jump_to_step(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
-        """Rule C: Jump back to earlier step."""
-        return self.revisit_agent_step(payload or {})
-
-    def stop_agent_run(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
-        """Rule E: Stop agent run and kill background jobs."""
-        return self.abort_agent_run(payload or {})
-
     def assistant_send_message(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
         """Assistant conversation turn."""
         return self.chat(payload or {})
 
-    def clear_background_jobs(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
-        """Clear finished or selected background jobs from JobSupervisor."""
-        job_ids = None
-        if isinstance(payload, dict):
-            job_ids = payload.get("job_ids")
-        return self.job_supervisor.clear_jobs(job_ids)
-
     def delete_workspace_files(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
-        """Delete specified or all files in active project workspace."""
-        from zeno.tools.file_tools import get_active_project_dir
-        from zeno.settings import DEFAULT_WORKSPACE_DIR
+        """Delete specified or all files/folders in active project workspace."""
+        from zeno.tools.file_viewer import delete_workspace_items
 
         paths = []
         delete_all = False
         project_folder = None
         if isinstance(payload, dict):
             paths = payload.get("paths", [])
-            delete_all = payload.get("all", False)
+            delete_all = bool(payload.get("all", False))
             project_folder = payload.get("project_folder")
 
-        target_dir = Path(project_folder).expanduser().resolve() if project_folder else (get_active_project_dir() or DEFAULT_WORKSPACE_DIR)
-        deleted = []
-        errors = []
+        try:
+            return delete_workspace_items(
+                project_folder=project_folder,
+                paths=paths,
+                delete_all=delete_all,
+            )
+        except Exception as exc:
+            return {"ok": False, "deleted": [], "errors": [str(exc)]}
 
-        if delete_all:
-            for item in target_dir.rglob("*"):
-                if item.is_file() and ".venv" not in str(item) and ".git" not in str(item):
-                    try:
-                        item.unlink()
-                        deleted.append(str(item))
-                    except Exception as e:
-                        errors.append(f"{item.name}: {e}")
-        else:
-            for p_str in paths:
-                p = Path(p_str).expanduser().resolve()
-                if not p.exists():
-                    p = (target_dir / p_str).resolve()
-                if p.exists() and p.is_file():
-                    try:
-                        p.unlink()
-                        deleted.append(str(p))
-                    except Exception as e:
-                        errors.append(f"{p.name}: {e}")
+    def create_workspace_item(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Create a new file or folder in the workspace."""
+        from zeno.tools.file_viewer import create_workspace_item as _create_item
 
-        return {"ok": len(errors) == 0, "deleted": deleted, "errors": errors}
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "Invalid payload."}
+        try:
+            return _create_item(
+                project_folder=payload.get("project_folder"),
+                relative_path=str(payload.get("relative_path") or ""),
+                kind=str(payload.get("kind") or "file"),
+                content=str(payload.get("content") or ""),
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def rename_workspace_item(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Rename a file or folder in the workspace."""
+        from zeno.tools.file_viewer import rename_workspace_item as _rename_item
+
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "Invalid payload."}
+        try:
+            return _rename_item(
+                project_folder=payload.get("project_folder"),
+                old_path=str(payload.get("old_path") or ""),
+                new_name=str(payload.get("new_name") or ""),
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def save_workspace_file(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Save edited text/code content to a workspace file."""
+        from zeno.tools.file_viewer import save_file_content
+
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "Invalid payload."}
+        try:
+            return save_file_content(
+                path=str(payload.get("path") or ""),
+                content=str(payload.get("content") or ""),
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
     def clear_safety_evaluations(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
         """Clear action logs from SQLite safety database."""
@@ -1879,9 +1993,11 @@ class ZenoDesktopApi:
     def save_all_permissions(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
         """Save whole permissions dict."""
         from zeno.permissions import save_permissions
-        perms = payload.get("permissions", {}) if isinstance(payload, dict) else {}
-        save_permissions(perms)
-        return {"ok": True, "permissions": perms}
+        perms = payload.get("permissions") if isinstance(payload, dict) else None
+        if not isinstance(perms, dict):
+            return {"ok": False, "error": "Invalid permissions payload."}
+        saved = save_permissions(perms)
+        return {"ok": saved, "permissions": perms, **({} if saved else {"error": "Could not save permissions."})}
 
     # -------------------------------------------------------------------------
     # In-App File Viewer & Explorer Bridge
@@ -1902,9 +2018,11 @@ class ZenoDesktopApi:
 
     def read_file_for_viewer(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
         """
-        Read a file and return its contents as base64 + raw text for in-app viewing.
-        Supports images (PNG/JPG/GIF/WebP), text, markdown, code, and JSON.
+        Read a file for in-app viewing, lazily loading only the parser needed
+        for that format (images, code/text, markdown, CSV/XLSX, PDF, DOCX, ZIP, media).
         """
+        from zeno.tools.file_viewer import read_file_rich
+
         path = ""
         if isinstance(payload, dict):
             path = payload.get("path", "")
@@ -1913,7 +2031,7 @@ class ZenoDesktopApi:
         elif args and len(args) > 0:
             path = args[0].get("path", "") if isinstance(args[0], dict) else str(args[0])
         try:
-            return _read_file_as_base64(path)
+            return read_file_rich(path)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -1972,3 +2090,9 @@ class ZenoDesktopApi:
             logging.warning("list_session_files error: %s", exc)
 
         return result
+
+    # -------------------------------------------------------------------------
+    def get_user_memory(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Return user persistent memory as a dict with 'memory' key."""
+        return {"memory": self.get_memory()}
+

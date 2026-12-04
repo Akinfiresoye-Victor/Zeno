@@ -1,6 +1,8 @@
 """
 System diagnostic and hardware status tools for Zeno.
 Category: system_read
+
+Optimized for ultra-low CPU and instant non-blocking execution.
 """
 
 from __future__ import annotations
@@ -13,25 +15,50 @@ import time
 
 try:
     import psutil
+    # Pre-prime psutil.cpu_percent so subsequent non-blocking calls return immediate metrics
+    psutil.cpu_percent(interval=None)
 except ImportError:
-    psutil = None  # Handled gracefully if psutil is still being installed
+    psutil = None
 
 from zeno.settings import HOME_DIR
+
+# ---------------------------------------------------------------------------
+# Static system metrics (immutable during process lifecycle) cached once
+# ---------------------------------------------------------------------------
+_STATIC_OS_NAME = platform.system()
+_STATIC_OS_RELEASE = platform.release()
+_STATIC_OS_VERSION = platform.version()
+_STATIC_PYTHON_VER = sys.version.split()[0]
+_STATIC_BOOT_TIME: float = 0.0
+if psutil is not None:
+    try:
+        _STATIC_BOOT_TIME = psutil.boot_time()
+    except Exception:
+        _STATIC_BOOT_TIME = 0.0
+
+# ---------------------------------------------------------------------------
+# Dynamic telemetry cache (1.5s TTL) to prevent repeated back-to-back polls
+# from hammering the kernel or disk subsystems
+# ---------------------------------------------------------------------------
+_cached_telemetry: dict | None = None
+_cached_telemetry_time: float = 0.0
 
 
 def system_info() -> dict:
     """
-    Get system telemetry including battery, CPU percent over 1 second, RAM usage,
+    Get system telemetry including battery, non-blocking CPU percent, RAM usage,
     free disk space on home directory, uptime, operating system details, and Python version.
 
-    Returns:
-        dict: Clean numeric and formatted system details without raw objects.
+    Zero-blocking: psutil.cpu_percent(interval=None) returns instantly without sleeping.
     """
-    # Operating system and Python versions
-    os_name = platform.system()
-    os_version = platform.version()
-    os_release = platform.release()
-    python_ver = sys.version.split()[0]
+    global _cached_telemetry, _cached_telemetry_time
+
+    now = time.monotonic()
+    if _cached_telemetry is not None and (now - _cached_telemetry_time) < 1.5:
+        # Return recent cache with updated timestamp
+        cached_copy = dict(_cached_telemetry)
+        cached_copy["timestamp"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        return cached_copy
 
     # Battery
     battery_info = "no battery"
@@ -44,11 +71,11 @@ def system_info() -> dict:
         except Exception:
             battery_info = "unavailable"
 
-    # CPU load measured over 1 second
+    # Non-blocking CPU load calculation (0 ms delay instead of 1000 ms blocking sleep)
     cpu_percent = 0.0
     if psutil is not None:
         try:
-            cpu_percent = round(psutil.cpu_percent(interval=1.0), 1)
+            cpu_percent = round(psutil.cpu_percent(interval=None), 1)
         except Exception:
             cpu_percent = 0.0
 
@@ -75,22 +102,18 @@ def system_info() -> dict:
     except Exception:
         pass
 
-    # Uptime in hours and minutes
+    # Uptime in hours and minutes computed from cached boot time
     uptime_hours = 0
     uptime_minutes = 0
-    if psutil is not None:
-        try:
-            boot_time = psutil.boot_time()
-            uptime_seconds = int(time.time() - boot_time)
-            uptime_hours = uptime_seconds // 3600
-            uptime_minutes = (uptime_seconds % 3600) // 60
-        except Exception:
-            pass
+    if _STATIC_BOOT_TIME > 0:
+        uptime_seconds = int(time.time() - _STATIC_BOOT_TIME)
+        uptime_hours = uptime_seconds // 3600
+        uptime_minutes = (uptime_seconds % 3600) // 60
 
-    return {
-        "os_name": os_name,
-        "os_version": f"{os_release} ({os_version})",
-        "python_version": python_ver,
+    result = {
+        "os_name": _STATIC_OS_NAME,
+        "os_version": f"{_STATIC_OS_RELEASE} ({_STATIC_OS_VERSION})",
+        "python_version": _STATIC_PYTHON_VER,
         "battery": battery_info,
         "cpu_percent": cpu_percent,
         "ram_used_gb": ram_used_gb,
@@ -101,3 +124,7 @@ def system_info() -> dict:
         "uptime": f"{uptime_hours} hours, {uptime_minutes} minutes",
         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
+
+    _cached_telemetry = result
+    _cached_telemetry_time = now
+    return result

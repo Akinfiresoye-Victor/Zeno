@@ -1,0 +1,458 @@
+============================= test session starts =============================
+platform win32 -- Python 3.14.7, pytest-8.3.5, pluggy-1.7.0
+rootdir: C:\Users\User\Desktop\Applications\zeno-ai-assistant
+plugins: anyio-4.15.1, langsmith-0.13.0, respx-0.23.1
+collected 146 items
+
+test_safety_and_dev_tools.py ..F.......FF.FF.                            [ 10%]
+test_zeno.py ......                                                      [ 15%]
+tests\test_agent_mentality_and_context.py .....                          [ 18%]
+tests\test_agent_quality_gates.py ......FF...                            [ 26%]
+tests\test_agent_run_recovery.py .........                               [ 32%]
+tests\test_chat_agentic.py ......                                        [ 36%]
+tests\test_checklist_engine.py .....                                     [ 39%]
+tests\test_desktop_persistence_routes.py .                               [ 40%]
+tests\test_error_classifier.py ......                                    [ 44%]
+tests\test_folder_naming.py ....                                         [ 47%]
+tests\test_gemini_models.py ...                                          [ 49%]
+tests\test_memory_lobes.py ......                                        [ 53%]
+tests\test_orchid_rules.py ....                                          [ 56%]
+tests\test_persistence.py ....                                           [ 58%]
+tests\test_v2_m1_orchestrator.py ........                                [ 64%]
+tests\test_v2_m2_core_services.py ..........                             [ 71%]
+tests\test_v2_m3_orchestration_phases.py ......                          [ 75%]
+tests\test_v2_m4_gladiolus_gates.py ......                               [ 79%]
+tests\test_v2_m5_unit_loop_and_triage.py ....F...                        [ 84%]
+tests\test_v2_m6_integration_and_audit.py ....                           [ 87%]
+tests\test_v2_orchestrator_complete.py F........                         [ 93%]
+tests\test_work_product_agent.py .........                               [100%]
+
+================================== FAILURES ===================================
+_____________ TestSafetyAndDevTools.test_approval_queue_lifecycle _____________
+
+self = <test_safety_and_dev_tools.TestSafetyAndDevTools testMethod=test_approval_queue_lifecycle>
+
+    def test_approval_queue_lifecycle(self):
+        app_id = create_approval_request(
+            action_type="git_push",
+            payload={"branch": "agent/experiment"},
+            summary="Agent requested push to remote branch",
+        )
+        self.assertTrue(app_id.startswith("appr-"))
+>       status_info = get_approval_status(app_id)
+
+test_safety_and_dev_tools.py:195: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+approval_id = 'appr-a6d22342'
+
+    def get_approval_status(approval_id: str) -> Optional[dict[str, Any]]:
+        """Query current status of an approval request."""
+        conn = get_db_connection()
+        try:
+>           cursor = conn.cursor()
+E           sqlite3.ProgrammingError: Cannot operate on a closed database.
+
+zeno\safety\approvals.py:104: ProgrammingError
+_ TestSafetyAndDevTools.test_observer_task_planner_generates_multi_step_plan __
+
+self = <test_safety_and_dev_tools.TestSafetyAndDevTools testMethod=test_observer_task_planner_generates_multi_step_plan>
+
+    def test_observer_task_planner_generates_multi_step_plan(self):
+        plan = plan_task_with_observer("Build an automated test suite and lint the repository")
+        self.assertIn("title", plan)
+        self.assertIn("steps", plan)
+>       self.assertGreaterEqual(len(plan["steps"]), 5)
+E       AssertionError: 2 not greater than or equal to 5
+
+test_safety_and_dev_tools.py:151: AssertionError
+------------------------------ Captured log call ------------------------------
+WARNING  google_genai.models:models.py:6247 Direct use of automatic function calling (AFC) in Models.generate_content is not recommended. Instead, we recommend to use AFC in Chat.send_message. Similarly, direct use of AFC in Models.generate_content_stream is not recommended. Instead, we recommend to use AFC in Chat.send_message_stream.
+____ TestSafetyAndDevTools.test_observer_vetoes_destructive_system_actions ____
+
+self = <test_safety_and_dev_tools.TestSafetyAndDevTools testMethod=test_observer_vetoes_destructive_system_actions>
+
+    def test_observer_vetoes_destructive_system_actions(self):
+        # Destructive file removal
+>       verdict, veto_reason = audit_action_with_observer(
+            tool_name="shell_run",
+            tool_args={"command": "del /f /s /q C:\\"},
+        )
+
+test_safety_and_dev_tools.py:126: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+zeno\safety\observer.py:359: in audit_action_with_observer
+    record_observer_dialogue(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+speaker = 'Zeno Orchid'
+message = 'Zeno Orchid VETO: [rule_deny_win_wipe] Prohibited: Recursive deletion of system drive.'
+job_id = None, action_proposed = 'shell_run: del /f /s /q C:\\'
+guard_verdict = 'BLOCK'
+
+    def record_observer_dialogue(
+        speaker: str,
+        message: str,
+        job_id: Optional[str] = None,
+        action_proposed: Optional[str] = None,
+        guard_verdict: Optional[str] = None,
+    ) -> None:
+        """Record safety exchange between Zeno Builder and Zeno Observer.
+    
+        Performance optimisation: ALLOW verdicts are skipped to avoid heavy DB
+        churn during normal agentic operation. Only BLOCK and ESCALATE verdicts
+        (and non-verdict entries) are persisted so the safety log stays meaningful.
+        """
+        # Skip routine ALLOW writes — they make up ~90% of all calls and add
+        # no investigative value while costing a full DB round-trip each time.
+        if guard_verdict == "ALLOW":
+            return
+    
+        now = datetime.now().isoformat()
+        with _db_lock:
+            conn = get_db_connection()
+>           conn.execute(
+                """
+                INSERT INTO observer_dialogue (
+                    timestamp, job_id, speaker, message, action_proposed, guard_verdict
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (now, job_id, speaker, message, action_proposed, guard_verdict),
+            )
+E           sqlite3.ProgrammingError: Cannot operate on a closed database.
+
+zeno\safety\database.py:233: ProgrammingError
+_______ TestSafetyAndDevTools.test_report_write_confined_to_reports_dir _______
+
+self = <test_safety_and_dev_tools.TestSafetyAndDevTools testMethod=test_report_write_confined_to_reports_dir>
+
+    def test_report_write_confined_to_reports_dir(self):
+        res = report_write(
+            project_path="c:/Users/User/Desktop/zeno-ai-assistant",
+            title="unit_test_report",
+            summary_markdown="Autonomous testing passed.",
+        )
+        self.assertIsInstance(res, dict)
+>       self.assertTrue(res.get("ok"))
+E       AssertionError: False is not true
+
+test_safety_and_dev_tools.py:262: AssertionError
+_____ TestSafetyAndDevTools.test_restart_recovery_marks_interrupted_jobs ______
+
+self = <test_safety_and_dev_tools.TestSafetyAndDevTools testMethod=test_restart_recovery_marks_interrupted_jobs>
+
+    def test_restart_recovery_marks_interrupted_jobs(self):
+        conn = get_db_connection()
+        test_job_id = "test-job-orphan-123"
+>       conn.execute(
+            "INSERT OR REPLACE INTO jobs (id, type, status, created_at, started_at, payload_json) "
+            "VALUES (?, 'test_run', 'running', '2026-10-19T00:00:00', '2026-10-19T00:00:01', '{}')",
+            (test_job_id,),
+        )
+E       sqlite3.ProgrammingError: Cannot operate on a closed database.
+
+test_safety_and_dev_tools.py:168: ProgrammingError
+__ TestAgentQualityGates.test_orchid_allow_list_requires_exact_relative_path __
+
+self = <test_agent_quality_gates.TestAgentQualityGates testMethod=test_orchid_allow_list_requires_exact_relative_path>
+
+    def test_orchid_allow_list_requires_exact_relative_path(self) -> None:
+        orchid = ZenoOrchid(project_dir=self.workspace)
+        orchid.active_files_allowed = ["src/main.py"]
+        nested_target = self.workspace / "other" / "src" / "main.py"
+    
+>       verdict, reason = orchid.review_proposed_action(
+            "write_file",
+            {"path": str(nested_target)},
+        )
+
+tests\test_agent_quality_gates.py:44: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+zeno\agents\orchid.py:85: in review_proposed_action
+    record_observer_dialogue(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+speaker = 'Zeno Orchid'
+message = "Orchid Veto: Write to 'other/src/main.py' is forbidden. Target file is outside the unit's files_allowed: ['src/main.py']. Stay inside the assigned unit boundaries."
+job_id = None
+action_proposed = 'write_file: C:\\Users\\User\\AppData\\Local\\Temp\\tmpy4n_i_13\\project\\other\\src\\main.py'
+guard_verdict = 'BLOCK'
+
+    def record_observer_dialogue(
+        speaker: str,
+        message: str,
+        job_id: Optional[str] = None,
+        action_proposed: Optional[str] = None,
+        guard_verdict: Optional[str] = None,
+    ) -> None:
+        """Record safety exchange between Zeno Builder and Zeno Observer.
+    
+        Performance optimisation: ALLOW verdicts are skipped to avoid heavy DB
+        churn during normal agentic operation. Only BLOCK and ESCALATE verdicts
+        (and non-verdict entries) are persisted so the safety log stays meaningful.
+        """
+        # Skip routine ALLOW writes — they make up ~90% of all calls and add
+        # no investigative value while costing a full DB round-trip each time.
+        if guard_verdict == "ALLOW":
+            return
+    
+        now = datetime.now().isoformat()
+        with _db_lock:
+            conn = get_db_connection()
+>           conn.execute(
+                """
+                INSERT INTO observer_dialogue (
+                    timestamp, job_id, speaker, message, action_proposed, guard_verdict
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (now, job_id, speaker, message, action_proposed, guard_verdict),
+            )
+E           sqlite3.ProgrammingError: Cannot operate on a closed database.
+
+zeno\safety\database.py:233: ProgrammingError
+_ TestAgentQualityGates.test_orchid_blocks_sibling_path_sharing_workspace_prefix _
+
+self = <zeno.agents.orchid.ZenoOrchid object at 0x0000020A14CF0410>
+tool_name = 'write_file'
+tool_args = {'path': 'C:\\Users\\User\\AppData\\Local\\Temp\\tmp5bbt2061\\project-outside\\escape.py'}
+user_prompt = '', job_id = None, files_allowed = None
+
+    def review_proposed_action(
+        self,
+        tool_name: str,
+        tool_args: dict[str, Any],
+        user_prompt: str = "",
+        job_id: Optional[str] = None,
+        files_allowed: Optional[list[str]] = None,
+    ) -> tuple[str, str]:
+        """
+        Scrutinize an action proposed by Zeno Bud before execution.
+        Returns: (verdict, reason) where verdict is 'ALLOW', 'BLOCK', or 'ESCALATE'.
+        Enforces workspace sandboxing and per-unit files_allowed constraints.
+        """
+        # Hard check: Orchid never writes project code and restricts writes to files_allowed
+        if tool_name in ["write_file", "append_file", "create_document"] and self.project_dir:
+            target_path = tool_args.get("path") or tool_args.get("file_path") or ""
+            target_resolved = Path(target_path).resolve()
+            # Enforce workspace sandboxing
+            try:
+>               rel_target = target_resolved.relative_to(self.project_dir)
+
+zeno\agents\orchid.py:60: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = WindowsPath('C:/Users/User/AppData/Local/Temp/tmp5bbt2061/project-outside/escape.py')
+other = WindowsPath('C:/Users/User/AppData/Local/Temp/tmp5bbt2061/project')
+
+    def relative_to(self, other, *, walk_up=False):
+        """Return the relative path to another path identified by the passed
+        arguments.  If the operation is not possible (because this is not
+        related to the other path), raise ValueError.
+    
+        The *walk_up* parameter controls whether `..` may be used to resolve
+        the path.
+        """
+        if not hasattr(other, 'with_segments'):
+            other = self.with_segments(other)
+        for step, path in enumerate(chain([other], other.parents)):
+            if path == self or path in self.parents:
+                break
+            elif not walk_up:
+>               raise ValueError(f"{str(self)!r} is not in the subpath of {str(other)!r}")
+E               ValueError: 'C:\\Users\\User\\AppData\\Local\\Temp\\tmp5bbt2061\\project-outside\\escape.py' is not in the subpath of 'C:\\Users\\User\\AppData\\Local\\Temp\\tmp5bbt2061\\project'
+
+..\..\..\AppData\Local\Python\pythoncore-3.14-64\Lib\pathlib\__init__.py:490: ValueError
+
+During handling of the above exception, another exception occurred:
+
+self = <test_agent_quality_gates.TestAgentQualityGates testMethod=test_orchid_blocks_sibling_path_sharing_workspace_prefix>
+
+    def test_orchid_blocks_sibling_path_sharing_workspace_prefix(self) -> None:
+        orchid = ZenoOrchid(project_dir=self.workspace)
+        sibling_target = self.workspace.parent / f"{self.workspace.name}-outside" / "escape.py"
+    
+>       verdict, reason = orchid.review_proposed_action(
+            "write_file",
+            {"path": str(sibling_target)},
+        )
+
+tests\test_agent_quality_gates.py:31: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+zeno\agents\orchid.py:63: in review_proposed_action
+    record_observer_dialogue(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+speaker = 'Zeno Orchid'
+message = "Orchid Veto: Attempted write outside project sandbox 'C:\\Users\\User\\AppData\\Local\\Temp\\tmp5bbt2061\\project'."
+job_id = None
+action_proposed = 'write_file: C:\\Users\\User\\AppData\\Local\\Temp\\tmp5bbt2061\\project-outside\\escape.py'
+guard_verdict = 'BLOCK'
+
+    def record_observer_dialogue(
+        speaker: str,
+        message: str,
+        job_id: Optional[str] = None,
+        action_proposed: Optional[str] = None,
+        guard_verdict: Optional[str] = None,
+    ) -> None:
+        """Record safety exchange between Zeno Builder and Zeno Observer.
+    
+        Performance optimisation: ALLOW verdicts are skipped to avoid heavy DB
+        churn during normal agentic operation. Only BLOCK and ESCALATE verdicts
+        (and non-verdict entries) are persisted so the safety log stays meaningful.
+        """
+        # Skip routine ALLOW writes — they make up ~90% of all calls and add
+        # no investigative value while costing a full DB round-trip each time.
+        if guard_verdict == "ALLOW":
+            return
+    
+        now = datetime.now().isoformat()
+        with _db_lock:
+            conn = get_db_connection()
+>           conn.execute(
+                """
+                INSERT INTO observer_dialogue (
+                    timestamp, job_id, speaker, message, action_proposed, guard_verdict
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (now, job_id, speaker, message, action_proposed, guard_verdict),
+            )
+E           sqlite3.ProgrammingError: Cannot operate on a closed database.
+
+zeno\safety\database.py:233: ProgrammingError
+___ TestMilestone5UnitLoopAndTriage.test_orchid_allow_list_veto_enforcement ___
+
+self = <test_v2_m5_unit_loop_and_triage.TestMilestone5UnitLoopAndTriage testMethod=test_orchid_allow_list_veto_enforcement>
+
+    def test_orchid_allow_list_veto_enforcement(self):
+        self.orchid.active_files_allowed = ["physics.py", "tests/test_unit_1.py"]
+    
+        # 1. Write inside files_allowed -> ALLOW
+        verdict, reason = self.orchid.review_proposed_action(
+            tool_name="write_file",
+            tool_args={"path": str(self.workspace_dir / "physics.py")},
+        )
+        self.assertEqual(verdict, "ALLOW")
+    
+        # 2. Write OUTSIDE files_allowed -> Orchid Veto (BLOCK)
+>       verdict, reason = self.orchid.review_proposed_action(
+            tool_name="write_file",
+            tool_args={"path": str(self.workspace_dir / "unauthorized_file.py")},
+        )
+
+tests\test_v2_m5_unit_loop_and_triage.py:164: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+zeno\agents\orchid.py:85: in review_proposed_action
+    record_observer_dialogue(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+speaker = 'Zeno Orchid'
+message = "Orchid Veto: Write to 'unauthorized_file.py' is forbidden. Target file is outside the unit's files_allowed: ['physics.py', 'tests/test_unit_1.py']. Stay inside the assigned unit boundaries."
+job_id = None
+action_proposed = 'write_file: C:\\Users\\User\\AppData\\Local\\Temp\\tmppvp4l30k\\unauthorized_file.py'
+guard_verdict = 'BLOCK'
+
+    def record_observer_dialogue(
+        speaker: str,
+        message: str,
+        job_id: Optional[str] = None,
+        action_proposed: Optional[str] = None,
+        guard_verdict: Optional[str] = None,
+    ) -> None:
+        """Record safety exchange between Zeno Builder and Zeno Observer.
+    
+        Performance optimisation: ALLOW verdicts are skipped to avoid heavy DB
+        churn during normal agentic operation. Only BLOCK and ESCALATE verdicts
+        (and non-verdict entries) are persisted so the safety log stays meaningful.
+        """
+        # Skip routine ALLOW writes — they make up ~90% of all calls and add
+        # no investigative value while costing a full DB round-trip each time.
+        if guard_verdict == "ALLOW":
+            return
+    
+        now = datetime.now().isoformat()
+        with _db_lock:
+            conn = get_db_connection()
+>           conn.execute(
+                """
+                INSERT INTO observer_dialogue (
+                    timestamp, job_id, speaker, message, action_proposed, guard_verdict
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (now, job_id, speaker, message, action_proposed, guard_verdict),
+            )
+E           sqlite3.ProgrammingError: Cannot operate on a closed database.
+
+zeno\safety\database.py:233: ProgrammingError
+____________ TestV2OrchestratorComplete.test_allow_list_veto_works ____________
+
+self = <test_v2_orchestrator_complete.TestV2OrchestratorComplete testMethod=test_allow_list_veto_works>
+
+    def test_allow_list_veto_works(self):
+        self.orchid.active_files_allowed = ["module_a.py"]
+>       verdict, msg = self.orchid.review_proposed_action(
+            tool_name="write_file",
+            tool_args={"path": str(self.workspace_dir / "module_b.py")},
+        )
+
+tests\test_v2_orchestrator_complete.py:168: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+zeno\agents\orchid.py:85: in review_proposed_action
+    record_observer_dialogue(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+speaker = 'Zeno Orchid'
+message = "Orchid Veto: Write to 'module_b.py' is forbidden. Target file is outside the unit's files_allowed: ['module_a.py']. Stay inside the assigned unit boundaries."
+job_id = None
+action_proposed = 'write_file: C:\\Users\\User\\AppData\\Local\\Temp\\tmpxy81spnx\\module_b.py'
+guard_verdict = 'BLOCK'
+
+    def record_observer_dialogue(
+        speaker: str,
+        message: str,
+        job_id: Optional[str] = None,
+        action_proposed: Optional[str] = None,
+        guard_verdict: Optional[str] = None,
+    ) -> None:
+        """Record safety exchange between Zeno Builder and Zeno Observer.
+    
+        Performance optimisation: ALLOW verdicts are skipped to avoid heavy DB
+        churn during normal agentic operation. Only BLOCK and ESCALATE verdicts
+        (and non-verdict entries) are persisted so the safety log stays meaningful.
+        """
+        # Skip routine ALLOW writes — they make up ~90% of all calls and add
+        # no investigative value while costing a full DB round-trip each time.
+        if guard_verdict == "ALLOW":
+            return
+    
+        now = datetime.now().isoformat()
+        with _db_lock:
+            conn = get_db_connection()
+>           conn.execute(
+                """
+                INSERT INTO observer_dialogue (
+                    timestamp, job_id, speaker, message, action_proposed, guard_verdict
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (now, job_id, speaker, message, action_proposed, guard_verdict),
+            )
+E           sqlite3.ProgrammingError: Cannot operate on a closed database.
+
+zeno\safety\database.py:233: ProgrammingError
+============================== warnings summary ===============================
+..\..\..\AppData\Local\Python\pythoncore-3.14-64\Lib\site-packages\google\genai\types.py:42
+  C:\Users\User\AppData\Local\Python\pythoncore-3.14-64\Lib\site-packages\google\genai\types.py:42: DeprecationWarning: '_UnionGenericAlias' is deprecated and slated for removal in Python 3.17
+    VersionedUnionType = Union[builtin_types.UnionType, _UnionGenericAlias]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED test_safety_and_dev_tools.py::TestSafetyAndDevTools::test_approval_queue_lifecycle
+FAILED test_safety_and_dev_tools.py::TestSafetyAndDevTools::test_observer_task_planner_generates_multi_step_plan
+FAILED test_safety_and_dev_tools.py::TestSafetyAndDevTools::test_observer_vetoes_destructive_system_actions
+FAILED test_safety_and_dev_tools.py::TestSafetyAndDevTools::test_report_write_confined_to_reports_dir
+FAILED test_safety_and_dev_tools.py::TestSafetyAndDevTools::test_restart_recovery_marks_interrupted_jobs
+FAILED tests/test_agent_quality_gates.py::TestAgentQualityGates::test_orchid_allow_list_requires_exact_relative_path
+FAILED tests/test_agent_quality_gates.py::TestAgentQualityGates::test_orchid_blocks_sibling_path_sharing_workspace_prefix
+FAILED tests/test_v2_m5_unit_loop_and_triage.py::TestMilestone5UnitLoopAndTriage::test_orchid_allow_list_veto_enforcement
+FAILED tests/test_v2_orchestrator_complete.py::TestV2OrchestratorComplete::test_allow_list_veto_works
+================== 9 failed, 137 passed, 1 warning in 34.02s ==================

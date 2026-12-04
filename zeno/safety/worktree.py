@@ -12,6 +12,8 @@ from pathlib import Path
 import subprocess
 from typing import Optional
 
+from zeno.engine.jobs import get_windows_subprocess_kwargs
+
 
 class WorktreeError(Exception):
     """Raised when git repository validation or worktree operations fail."""
@@ -30,6 +32,7 @@ def is_git_repository(project_path: str | Path) -> bool:
             text=True,
             shell=False,
             timeout=5,
+            **get_windows_subprocess_kwargs(),
         )
         return res.returncode == 0 and res.stdout.strip() == "true"
     except Exception:
@@ -47,6 +50,7 @@ def get_current_commit_hash(project_path: str | Path) -> str:
         text=True,
         shell=False,
         timeout=5,
+        **get_windows_subprocess_kwargs(),
     )
     if res.returncode != 0:
         raise WorktreeError(f"Failed to read HEAD commit hash: {res.stderr.strip()}")
@@ -89,6 +93,7 @@ def setup_agent_worktree(project_path: str | Path, job_id: str) -> dict[str, str
         text=True,
         shell=False,
         timeout=15,
+        **get_windows_subprocess_kwargs(),
     )
     if res.returncode != 0:
         raise WorktreeError(f"Failed to create git worktree: {res.stderr.strip()}")
@@ -124,6 +129,7 @@ def rollback_agent_worktree(
         text=True,
         shell=False,
         timeout=5,
+        **get_windows_subprocess_kwargs(),
     )
     has_uncommitted = bool(status_res.stdout.strip())
     if has_uncommitted and not force:
@@ -142,6 +148,7 @@ def rollback_agent_worktree(
         text=True,
         shell=False,
         timeout=10,
+        **get_windows_subprocess_kwargs(),
     )
     if reset_res.returncode != 0:
         return {"ok": False, "error": f"Git reset failed: {reset_res.stderr.strip()}"}
@@ -161,6 +168,7 @@ def cleanup_agent_worktree(project_path: str | Path, job_id: str) -> bool:
             stderr=subprocess.PIPE,
             shell=False,
             timeout=10,
+            **get_windows_subprocess_kwargs(),
         )
         subprocess.run(
             ["git", "worktree", "prune"],
@@ -169,6 +177,7 @@ def cleanup_agent_worktree(project_path: str | Path, job_id: str) -> bool:
             stderr=subprocess.PIPE,
             shell=False,
             timeout=5,
+            **get_windows_subprocess_kwargs(),
         )
         return True
     except Exception:

@@ -1,149 +1,94 @@
 import React from 'react';
-import {
-  MessageSquare,
-  Bot,
-  FolderOpen,
-  Activity,
-  ShieldCheck,
-  BrainCircuit,
-  Settings,
-  Terminal,
-} from 'lucide-react';
 import { NavigationTab } from '../../types';
+import { setTheme, THEMES, Theme, useTheme } from '../../ui/theme';
+import { mascotBus } from '../../mascot/bus';
+
+const css = `
+.rail { display: flex; flex-direction: column; flex-shrink: 0; width: 64px; box-sizing: border-box; padding-bottom: 8px; border-right: 1px solid var(--line); user-select: none; }
+.rail-mark { display: flex; align-items: center; justify-content: center; height: 56px; flex-shrink: 0; }
+.rail-nav { display: flex; flex: 1; flex-direction: column; gap: 4px; padding-top: 8px; overflow-y: auto; }
+.rail-item { position: relative; display: flex; flex-shrink: 0; flex-direction: column; align-items: center; gap: 4px; width: 100%; padding: 8px 0; border: 0; background: transparent; color: var(--text-2); font: 500 12px/16px 'Hanken Grotesk Variable', 'Hanken Grotesk', 'Segoe UI', sans-serif; cursor: pointer; }
+.rail-item:hover { background: var(--surface-1); color: var(--text); }
+.rail-item[aria-current='page'] { color: var(--text); }
+.rail-item[aria-current='page']::before { content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 2px; background: var(--text); }
+.rail-item:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+`;
 
 interface SidebarProps {
   activeTab: NavigationTab;
   onSelectTab: (tab: NavigationTab) => void;
-  activeRunCount?: number;
-  activeJobCount?: number;
-  pendingApprovalCount?: number;
-  activeProjectName?: string;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({
-  activeTab,
-  onSelectTab,
-  activeRunCount = 0,
-  activeJobCount = 0,
-  pendingApprovalCount = 0,
-  activeProjectName = '',
-}) => {
-  const navItems = [
-    {
-      id: 'assistant' as NavigationTab,
-      label: 'Assistant',
-      icon: MessageSquare,
-      badge: null,
-    },
-    {
-      id: 'agent' as NavigationTab,
-      label: 'Agent Workspace',
-      icon: Bot,
-      badge: activeRunCount > 0 ? `${activeRunCount} Active` : null,
-      badgeColor: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30',
-    },
-    {
-      id: 'files' as NavigationTab,
-      label: 'Files',
-      icon: FolderOpen,
-      badge: null,
-    },
-    {
-      id: 'jobs' as NavigationTab,
-      label: 'Jobs & Processes',
-      icon: Activity,
-      badge: activeJobCount > 0 ? `${activeJobCount}` : null,
-      badgeColor: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30',
-    },
-    {
-      id: 'orchid' as NavigationTab,
-      label: 'Orchid Security',
-      icon: ShieldCheck,
-      badge: pendingApprovalCount > 0 ? `${pendingApprovalCount} Review` : null,
-      badgeColor: 'bg-amber-500/20 text-amber-300 border-amber-500/30',
-    },
-    {
-      id: 'memory' as NavigationTab,
-      label: 'Memory',
-      icon: BrainCircuit,
-      badge: null,
-    },
-    {
-      id: 'settings' as NavigationTab,
-      label: 'Settings',
-      icon: Settings,
-      badge: null,
-    },
-  ];
+const Icon: React.FC<{ d: string }> = ({ d }) => (
+  <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
+    <path d={d} />
+  </svg>
+);
+
+const NAV: { id: NavigationTab; label: string; d: string }[] = [
+  { id: 'assistant', label: 'Chat', d: 'M3 4h14v10H9l-4 3v-3H3z' },
+  { id: 'files', label: 'Files', d: 'M3 4h5l2 2h7v10H3z' },
+  { id: 'tools', label: 'Tools', d: 'M14.5 3.5a3.5 3.5 0 0 0-4.4 4.4L4.2 13.8a1.5 1.5 0 0 0 2.1 2.1l5.9-5.9a3.5 3.5 0 0 0 4.4-4.4l-2 2-2.1-2.1 2-2z' },
+  { id: 'memory', label: 'Memory', d: 'M5 3h10v14l-5-4-5 4z' },
+  { id: 'mascot', label: 'Mascot', d: 'M10 3l2 3h3l-1 3v4l-2 1v3H8v-3l-2-1V9L5 6h3z' },
+  { id: 'settings', label: 'Settings', d: 'M3 6h8M15 6h2M11 4h4v4h-4zM3 14h2M9 14h8M5 12h4v4H5z' },
+];
+
+const THEME_ICONS: Record<Theme, string> = {
+  light: 'M7 7h6v6H7zM10 2v2M10 16v2M2 10h2M16 10h2M4.5 4.5l1 1M14.5 14.5l1 1M15.5 4.5l-1 1M5.5 14.5l-1 1',
+  dark: 'M9 3H5L3 5v10l2 2h10l2-2v-4h-6L9 9z',
+  grey: 'M3 5h14v10H3zM3 9h14M8 9v6',
+  abyss: 'M3 12c2-2 4-2 6 0s4 2 6 0 2-1 2-1M3 8c2-2 4-2 6 0s4 2 6 0',
+};
+
+const Mark: React.FC = () => (
+  <img
+    src="./zeno_icon.png"
+    alt="ZenoThistle"
+    width={36}
+    height={36}
+    className="h-9 w-9 rounded-lg object-contain"
+  />
+);
+
+export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onSelectTab }) => {
+  const theme = useTheme();
+  const currentIdx = THEMES.findIndex((t) => t.id === theme);
+  const nextTheme = THEMES[(currentIdx + 1) % THEMES.length];
 
   return (
-    <aside className="w-64 bg-[#0F121B] border-r border-[#1F2637] flex flex-col select-none shrink-0">
-      {/* Brand Header */}
-      <div className="h-14 px-4 flex items-center gap-3 border-b border-[#1F2637]">
-        <div className="w-8 h-8 rounded-lg bg-indigo-600/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400 font-bold font-mono text-base">
-          Z
-        </div>
-        <div className="flex flex-col">
-          <span className="text-sm font-semibold text-slate-100 tracking-tight">Zeno Desktop</span>
-          <span className="text-[10px] text-slate-500 font-medium">Autonomous AI Assistant</span>
-        </div>
+    <aside className="rail">
+      <style>{css}</style>
+      <div className="rail-mark">
+        <Mark />
       </div>
-
-      {/* Navigation List */}
-      <nav className="flex-1 px-2.5 py-4 space-y-1 overflow-y-auto">
-        <div className="px-2 pb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-          Navigation
-        </div>
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              onClick={() => onSelectTab(item.id)}
-              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-medium transition-all ${
-                isActive
-                  ? 'bg-indigo-600/15 text-indigo-300 border border-indigo-500/30 shadow-xs'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-[#181D2B] border border-transparent'
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <Icon size={16} className={isActive ? 'text-indigo-400' : 'text-slate-400'} />
-                <span>{item.label}</span>
-              </div>
-              {item.badge && (
-                <span
-                  className={`text-[10px] px-1.5 py-0.5 rounded-full border font-mono ${item.badgeColor}`}
-                >
-                  {item.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
+      <nav className="rail-nav" aria-label="Main">
+        {NAV.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className="rail-item"
+            aria-current={activeTab === item.id ? 'page' : undefined}
+            onClick={() => onSelectTab(item.id)}
+          >
+            <Icon d={item.d} />
+            <span>{item.label}</span>
+          </button>
+        ))}
       </nav>
-
-      {/* Active Project Footer Widget */}
-      {activeProjectName && (
-        <div className="p-3 mx-2.5 mb-3 rounded-lg bg-[#151926] border border-[#232B3E]">
-          <div className="flex items-center gap-1.5 text-[10px] text-slate-500 font-medium uppercase tracking-wider mb-1">
-            <Terminal size={11} className="text-indigo-400" />
-            <span>Active Project</span>
-          </div>
-          <div className="text-xs font-mono text-slate-200 truncate font-medium">
-            {activeProjectName}
-          </div>
-        </div>
-      )}
-
-      {/* Version and System State */}
-      <div className="px-4 py-3 border-t border-[#1F2637] flex items-center justify-between text-[11px] text-slate-500">
-        <div className="flex items-center gap-1.5">
-          <div className="w-2 h-2 rounded-full bg-emerald-500" />
-          <span>Local Engine Ready</span>
-        </div>
-        <span className="font-mono text-[10px] text-slate-600">v2.4.0</span>
-      </div>
+      <button
+        type="button"
+        className="rail-item"
+        aria-label={`Switch theme to ${nextTheme.label}`}
+        title={`Theme: ${THEMES[currentIdx >= 0 ? currentIdx : 0].label} (click for ${nextTheme.label})`}
+        onClick={() => {
+          setTheme(nextTheme.id);
+          mascotBus.emit({ type: 'theme_changed', theme: nextTheme.id });
+        }}
+      >
+        <Icon d={THEME_ICONS[nextTheme.id]} />
+        <span>{nextTheme.label}</span>
+      </button>
     </aside>
   );
 };

@@ -21,6 +21,7 @@ import sys
 import uuid
 from typing import Any, Optional
 
+from zeno.engine.jobs import get_windows_subprocess_kwargs
 from zeno.settings import DEFAULT_WORKSPACE_DIR, HOME_DIR
 
 logger = logging.getLogger("zeno.workspace")
@@ -139,7 +140,7 @@ class ProjectWorkspace:
     @classmethod
     def from_existing_dir(cls, existing_dir: Path | str) -> "ProjectWorkspace":
         """Instantiate workspace from an existing project directory."""
-        pdir = Path(existing_dir).resolve()
+        pdir = Path(existing_dir).expanduser().resolve()
         if not pdir.exists():
             pdir.mkdir(parents=True, exist_ok=True)
         instance = cls.__new__(cls)
@@ -213,7 +214,14 @@ class ProjectWorkspace:
         try:
             logger.info("Initializing .venv in %s...", self.project_dir)
             cmd = [sys.executable, "-m", "venv", str(venv_dir)]
-            res = subprocess.run(cmd, cwd=str(self.project_dir), capture_output=True, text=True, timeout=60)
+            res = subprocess.run(
+                cmd,
+                cwd=str(self.project_dir),
+                capture_output=True,
+                text=True,
+                timeout=60,
+                **get_windows_subprocess_kwargs(),
+            )
             if res.returncode == 0 and python_bin.exists():
                 return True, f"Virtual environment initialized at {venv_dir}"
             return False, f"Failed to create virtual environment: {res.stderr or res.stdout}"
@@ -251,17 +259,35 @@ class ProjectWorkspace:
                     ".html": "text/html",
                     ".css": "text/css",
                     ".pdf": "application/pdf",
+                    ".csv": "text/csv",
+                    ".tsv": "text/tab-separated-values",
+                    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    ".zip": "application/zip",
+                    ".svg": "image/svg+xml",
+                    ".yaml": "text/yaml",
+                    ".yml": "text/yaml",
+                    ".toml": "text/toml",
+                    ".sql": "text/x-sql",
+                    ".txt": "text/plain",
+                    ".log": "text/plain",
                 }
                 if p.suffix.lower() in ext_map:
                     mime_type = ext_map[p.suffix.lower()]
 
+            size_str = f"{round(size_bytes / 1024, 1)} KB" if not is_dir else "Folder"
+            if not is_dir and size_bytes < 1024:
+                size_str = f"{size_bytes} B"
+
             files_list.append({
                 "name": p.name,
-                "relative_path": rel_path,
+                "path": str(p),
+                "relative_path": rel_path.replace("\\", "/"),
                 "absolute_path": str(p),
                 "is_directory": is_dir,
+                "size": size_str,
                 "size_bytes": size_bytes,
-                "size_formatted": f"{round(size_bytes / 1024, 1)} KB" if not is_dir else "dir",
+                "size_formatted": size_str,
                 "mime_type": mime_type,
                 "modified_at": p.stat().st_mtime,
             })

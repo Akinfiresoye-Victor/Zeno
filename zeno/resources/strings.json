@@ -10,7 +10,7 @@
   "input_placeholder": "Ask Zeno anything or request a task... (Shift+Enter for newline)",
   "status_ready": "Ready",
   "status_thinking": "Thinking...",
-  "status_limit_reached": "Reached maximum tool execution steps (15).",
+  "status_limit_reached": "Reached the maximum of {max_steps} tool actions.",
   "status_stopped": "Task cancelled by user.",
   "tokens_label": "Tokens: {input_tokens} in / {output_tokens} out",
   "settings_title": "Settings",

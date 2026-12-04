@@ -1,19 +1,18 @@
 /**
  * API Service Client for Zeno Desktop AI Assistant.
  * Seamlessly interfaces with pywebview desktop bridge (window.pywebview.api)
- * or falls back to local HTTP Express backend (/api/...) and localStorage.
+ * or falls back to the local HTTP Express backend (/api/...).
  */
 
 import {
   AssistantThread,
-  AgentRunRecord,
-  ChecklistStep,
   WorkspaceFile,
-  JobRecord,
-  OrchidEvaluation,
-  PendingApproval,
   SystemTelemetry,
   ApiKeySlot,
+  ScreenTarget,
+  MemoryLobe,
+  MemorySearchResult,
+  ToolCatalogItem,
 } from '../types';
 
 declare global {
@@ -39,6 +38,20 @@ async function callBridge(method: string, payload?: any): Promise<any> {
   return null;
 }
 
+async function responseJson<T>(response: Response, operation: string): Promise<T> {
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || data.reply || `${operation} failed (HTTP ${response.status}).`);
+  }
+  return data as T;
+}
+
+function assertSaved(result: any, operation: string): void {
+  if (result === false || result?.ok === false) {
+    throw new Error(result?.error || `${operation} was not saved.`);
+  }
+}
+
 export const api = {
   // --------------------------------------------------------------------------
   // Assistant Chat & Inspection (Rule A)
@@ -48,30 +61,12 @@ export const api = {
       const bridged = await callBridge('get_assistant_threads');
       if (bridged && Array.isArray(bridged)) return bridged;
 
-      // Fallback localStorage
-      try {
-        const stored = localStorage.getItem('zeno_assistant_threads');
-        if (stored) return JSON.parse(stored);
-      } catch {}
+      // Fallback to Express backend
+      const res = await fetch('/api/threads');
+      const data = await responseJson<AssistantThread[]>(res, 'Loading conversations');
+      if (!Array.isArray(data)) throw new Error('Stored conversations have an invalid format.');
+      return data;
 
-      // Default initial thread
-      const initial: AssistantThread = {
-        id: 'thread-welcome',
-        title: 'Welcome to Zeno',
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        messages: [
-          {
-            id: 'msg-welcome',
-            role: 'assistant',
-            content:
-              'Hello! I am **Zeno**, your local Desktop AI Assistant. I can chat, explain code, answer questions, and inspect active agent runs while keeping your workspace safe.',
-            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          },
-        ],
-      };
-      localStorage.setItem('zeno_assistant_threads', JSON.stringify([initial]));
-      return [initial];
     },
 
     async createThread(title: string = 'New Conversation'): Promise<AssistantThread> {
@@ -85,231 +80,218 @@ export const api = {
         updated_at: new Date().toISOString(),
         messages: [],
       };
+      // Persist via Express backend
       const existing = await api.assistant.getThreads();
       const updated = [newThread, ...existing];
-      localStorage.setItem('zeno_assistant_threads', JSON.stringify(updated));
+      const response = await fetch('/api/threads', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ threads: updated }),
+      });
+      await responseJson(response, 'Creating conversation');
       return newThread;
     },
 
     async deleteThread(threadId: string): Promise<boolean> {
       const bridged = await callBridge('delete_assistant_thread', { thread_id: threadId });
-      if (bridged && bridged.ok !== undefined) return bridged.ok;
+      if (bridged !== null) {
+        assertSaved(bridged, 'Deleting conversation');
+        return bridged?.ok ?? true;
+      }
 
       const existing = await api.assistant.getThreads();
       const filtered = existing.filter((t) => t.id !== threadId);
-      localStorage.setItem('zeno_assistant_threads', JSON.stringify(filtered));
+      const response = await fetch('/api/threads', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ threads: filtered }),
+      });
+      await responseJson(response, 'Deleting conversation');
       return true;
     },
 
     async saveThreads(threads: AssistantThread[]): Promise<void> {
-      await callBridge('save_assistant_threads', { threads });
-      localStorage.setItem('zeno_assistant_threads', JSON.stringify(threads));
+      const nonEmpty = threads.filter((t) => Array.isArray(t.messages) && t.messages.length > 0);
+      const bridged = await callBridge('save_assistant_threads', { threads: nonEmpty });
+      if (bridged !== null) {
+        assertSaved(bridged, 'Saving conversations');
+        return;
+      }
+      // Fallback to Express backend
+      const response = await fetch('/api/threads', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ threads: nonEmpty }),
+      });
+      await responseJson(response, 'Saving conversations');
     },
 
     async sendMessage(payload: {
       message: string;
       history: { role: string; content: string }[];
       model: string;
+      thinkingLevel?: string;
       customApiKey?: string;
       attachments?: any[];
-    }): Promise<{ reply: string; inputTokens?: number; outputTokens?: number }> {
-      const bridged = await callBridge('assistant_send_message', payload);
-      if (bridged && bridged.reply) return bridged;
+      mode?: 'chat' | 'agentic' | 'title';
+      toolsEnabled?: boolean;
+      pinnedTools?: string[];
+      threadId?: string;
+      signal?: AbortSignal;
+    }): Promise<{
+      reply: string;
+      inputTokens?: number;
+      outputTokens?: number;
+      thinkingLevel?: string;
+      toolsUsed?: string[];
+      verified?: boolean;
+      verificationSummary?: string;
+      stopped?: boolean;
+    }> {
+      const { signal, ...bridgePayload } = payload;
+      const bridged = await callBridge('assistant_send_message', bridgePayload);
+      if (bridged !== null) {
+        if (bridged.error) throw new Error(bridged.reply || bridged.error);
+        if (typeof bridged.reply === 'string' && bridged.reply.trim()) return bridged;
+        throw new Error('The assistant returned an empty response. Please retry your message.');
+      }
 
       // Fallback to Express backend /api/chat
       const res = await fetch('/api/chat', {
         method: 'POST',
+        signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: payload.message,
           history: payload.history,
           model: payload.model,
+          thinkingLevel: payload.thinkingLevel || 'Medium',
           customApiKey: payload.customApiKey,
-          mode: 'chat',
+          mode: payload.mode || 'chat',
+          toolsEnabled: payload.toolsEnabled,
+          pinnedTools: payload.pinnedTools,
+          threadId: payload.threadId,
           attachments: payload.attachments,
         }),
       });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.reply || err.error || `HTTP ${res.status}`);
-      }
-      return await res.json();
+      const result = await responseJson<{
+        reply: string;
+        inputTokens?: number;
+        outputTokens?: number;
+        thinkingLevel?: string;
+        toolsUsed?: string[];
+        verified?: boolean;
+        verificationSummary?: string;
+      }>(res, 'Sending message');
+      if (!result.reply?.trim()) throw new Error('The assistant returned an empty response. Please retry your message.');
+      return result;
     },
 
-    async inspectAgentRun(query: string): Promise<any> {
-      const bridged = await callBridge('inspect_agent_run', { query });
-      if (bridged) return bridged;
-
-      // Fallback local search in runs
-      const runs = await api.agent.getRuns();
-      if (!runs || runs.length === 0) {
-        return { reply: 'No agent runs exist in the workspace yet.' };
+    async generateTitle(payload: {
+      prompt: string;
+      model: string;
+      customApiKey?: string;
+      context?: string;
+    }): Promise<string> {
+      const response = await api.assistant.sendMessage({
+        message: [
+          'Generate a crisp, ultra-short chat title (2 to 4 words, MAX 26 characters).',
+          'Return ONLY the title — no quotes, no prefix like "Title:", no trailing punctuation.',
+          'Avoid filler words like "General", "Understanding", "Help with", "Inquiry", "Conversation".',
+          'Examples: "Quarterly Growth Chart", "Tokyo Weather & Rate", "Fix Auth Bug", "Python CSV Parser".',
+          `User request:\n${payload.prompt.slice(0, 300)}`,
+          payload.context ? `Assistant reply:\n${payload.context.slice(0, 200)}` : '',
+        ].filter(Boolean).join('\n\n'),
+        history: [],
+        model: payload.model,
+        customApiKey: payload.customApiKey,
+        thinkingLevel: 'Basic',
+        mode: 'title',
+      });
+      let title = response.reply
+        .trim()
+        .replace(/^(?:title\s*:\s*)/i, '')
+        .replace(/^["'“”`*#]+|["'“”`*.!?:;]+$/g, '')
+        .replace(/\s+/g, ' ');
+      if (!title) throw new Error('The AI did not return a title.');
+      // Trim cleanly on a word boundary if longer than 28 chars
+      if (title.length > 28) {
+        const words = title.split(' ');
+        let acc = '';
+        for (const w of words) {
+          const next = acc ? `${acc} ${w}` : w;
+          if (next.length > 28) break;
+          acc = next;
+        }
+        title = acc || title.slice(0, 28);
       }
-      const active = runs.find((r) => r.status === 'active') || runs[0];
-      return {
-        reply: `Active Run: "${active.title}" [${active.status}]\nTask: ${active.task_prompt}\nProject Directory: ${active.project_folder}\nProgress: Step ${active.completed_steps} of ${active.total_steps}`,
-        run: active,
-      };
+      return title;
+    },
+
+    async stopGeneration(): Promise<boolean> {
+      const bridged = await callBridge('stop_chat_generation');
+      return Boolean(bridged?.ok);
     },
   },
 
   // --------------------------------------------------------------------------
-  // Agent Workspace (Rules B, C, D, E)
+  // Tools Catalog
   // --------------------------------------------------------------------------
-  agent: {
-    async getRuns(): Promise<AgentRunRecord[]> {
-      const bridged = await callBridge('get_agent_runs');
+  tools: {
+    async getCatalog(): Promise<ToolCatalogItem[]> {
+      const bridged = await callBridge('get_tools_catalog');
       if (bridged && Array.isArray(bridged)) return bridged;
 
-      try {
-        const stored = localStorage.getItem('zeno_agent_runs');
-        if (stored) return JSON.parse(stored);
-      } catch {}
+      const res = await fetch('/api/tools').catch(() => null);
+      if (res && res.ok) {
+        const data = await res.json().catch(() => []);
+        if (Array.isArray(data)) return data;
+      }
       return [];
     },
+  },
 
-    async createRun(payload: {
-      task: string;
-      projectName?: string;
-      model?: string;
-      customApiKey?: string;
-    }): Promise<{
-      run: AgentRunRecord;
-      project_folder: string;
-      project_name: string;
-      steps: ChecklistStep[];
-    }> {
-      const bridged = await callBridge('create_agent_run', payload);
-      if (bridged && bridged.run) return bridged;
+  // --------------------------------------------------------------------------
+  // Screen and Window Capture Tools
+  // --------------------------------------------------------------------------
+  screen: {
+    async getTargets(): Promise<ScreenTarget[]> {
+      const bridged =
+        (await callBridge('get_screen_targets')) ||
+        (await callBridge('list_screen_targets'));
+      if (bridged && Array.isArray(bridged) && bridged.length > 0) return bridged;
 
-      // Fallback offline mock for dev mode
-      const folderName = (payload.projectName || payload.task.slice(0, 20).toLowerCase().replace(/[^a-z0-9]/g, '-')) || 'project-core';
-      const mockRun: AgentRunRecord = {
-        id: `run-${Date.now()}`,
-        task_prompt: payload.task,
-        title: folderName,
-        workspace_name: folderName,
-        project_folder: `~/Documents/ZenoWorkspace/${folderName}`,
-        status: 'queued',
-        current_step_id: 'step_1',
-        completed_steps: 0,
-        total_steps: 5,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      };
-      const mockSteps: ChecklistStep[] = [
-        {
-          id: 'step_1',
-          title: 'Scaffold project architecture and requirements',
-          status: 'pending',
-          depends_on: [],
-          retry_count: 0,
-          max_retries: 3,
-          evidence: { files_created: [], command_exit_codes: [] },
-        },
-        {
-          id: 'step_2',
-          title: 'Implement core modules and business logic',
-          status: 'pending',
-          depends_on: ['step_1'],
-          retry_count: 0,
-          max_retries: 3,
-          evidence: { files_created: [], command_exit_codes: [] },
-        },
-        {
-          id: 'step_3',
-          title: 'Author automated unit and boundary tests',
-          status: 'pending',
-          depends_on: ['step_2'],
-          retry_count: 0,
-          max_retries: 3,
-          evidence: { files_created: [], command_exit_codes: [] },
-        },
-        {
-          id: 'step_4',
-          title: 'Execute test suite and verify passing exit code',
-          status: 'pending',
-          depends_on: ['step_3'],
-          retry_count: 0,
-          max_retries: 3,
-          evidence: { files_created: [], command_exit_codes: [] },
-        },
-        {
-          id: 'step_5',
-          title: 'Finalize documentation and executive summary',
-          status: 'pending',
-          depends_on: ['step_4'],
-          retry_count: 0,
-          max_retries: 3,
-          evidence: { files_created: [], command_exit_codes: [] },
-        },
+      const res = await fetch('/api/screen-targets').catch(() => null);
+      if (res && res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.targets) && data.targets.length > 0) return data.targets;
+      }
+      return [
+        { id: 'all', name: 'All Monitors Combined', description: 'Full desktop canvas', type: 'display' },
+        { id: 'monitor_1', name: 'Primary Display', description: 'Main physical screen', type: 'display' },
       ];
-
-      const existing = await api.agent.getRuns();
-      localStorage.setItem('zeno_agent_runs', JSON.stringify([mockRun, ...existing]));
-      return {
-        run: mockRun,
-        project_folder: mockRun.project_folder,
-        project_name: folderName,
-        steps: mockSteps,
-      };
     },
 
-    async getRunChecklist(projectFolder: string): Promise<{
-      steps: ChecklistStep[];
-      progress: any;
-      jumps: any[];
-    }> {
-      const bridged = await callBridge('get_run_checklist', { project_folder: projectFolder });
-      if (bridged && Array.isArray(bridged.steps)) return bridged;
-      return { steps: [], progress: {}, jumps: [] };
-    },
+    async capture(target: string = 'all', tabName: string = ''): Promise<{
+      base64: string;
+      name: string;
+      size: string;
+      status: string;
+      file_path?: string;
+    } | null> {
+      const bridged = await callBridge('capture_screen', { target, tab_name: tabName });
+      if (bridged && bridged.base64 && bridged.status !== 'failed') return bridged;
 
-    async executeStep(payload: {
-      run_id: string;
-      step_id?: string;
-      project_folder: string;
-      model?: string;
-      customApiKey?: string;
-      history?: any[];
-    }): Promise<any> {
-      const bridged = await callBridge('execute_agent_step', payload);
-      if (bridged) return bridged;
-
-      // Fallback dev response
-      return {
-        step_id: payload.step_id || 'step_1',
-        step_status: 'completed',
-        reply: 'Simulated step execution completed in development mode.',
-        exit_code: 0,
-        files_created: ['main.py', 'test_main.py'],
-        orchid_verdict: { verdict: 'ALLOW', rule: 'rule_allow_project_file_write', reason: 'Safe project write' },
-      };
-    },
-
-    async jumpToStep(payload: {
-      project_folder: string;
-      target_step_id: string;
-      reason: string;
-    }): Promise<{ ok: boolean; message: string }> {
-      const bridged = await callBridge('jump_to_step', payload);
-      if (bridged) return bridged;
-      return { ok: true, message: `Jumped to step ${payload.target_step_id}` };
-    },
-
-    async renameProjectFolder(payload: {
-      run_id: string;
-      new_name: string;
-    }): Promise<{ ok: boolean; new_name?: string; error?: string }> {
-      const bridged = await callBridge('rename_project_folder', payload);
-      if (bridged) return bridged;
-      return { ok: true, new_name: payload.new_name };
-    },
-
-    async stopRun(runId: string): Promise<boolean> {
-      const bridged = await callBridge('stop_agent_run', { run_id: runId });
-      if (bridged) return true;
-      return true;
+      const res = await fetch('/api/screenshot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target, tab_name: tabName }),
+      }).catch(() => null);
+      if (res && res.ok) {
+        const data = await res.json();
+        if (data.base64 && data.status !== 'failed') return data;
+      }
+      return null;
     },
   },
 
@@ -325,13 +307,62 @@ export const api = {
 
     async readFileBase64(filePath: string): Promise<{
       ok: boolean;
+      viewer_kind?: string;
+      path?: string;
       name?: string;
+      ext?: string;
       mime_type?: string;
+      size_bytes?: number;
       text?: string;
       base64?: string;
+      editable?: boolean;
+      page_count?: number;
+      paragraphs?: string[];
+      tables?: string[][][];
+      sheets?: { name: string; rows: string[][] }[];
+      entries?: { name: string; size_bytes: number; compressed_bytes: number; is_dir: boolean }[];
+      is_directory?: boolean;
+      is_unsupported?: boolean;
+      message?: string;
       error?: string;
     }> {
       const bridged = await callBridge('read_file_for_viewer', { path: filePath });
+      if (bridged) return bridged;
+      return { ok: false, error: 'Bridge not available' };
+    },
+
+    async saveFile(path: string, content: string): Promise<{ ok: boolean; path?: string; error?: string }> {
+      const bridged = await callBridge('save_workspace_file', { path, content });
+      if (bridged) return bridged;
+      return { ok: false, error: 'Bridge not available' };
+    },
+
+    async createItem(payload: {
+      projectFolder?: string;
+      relativePath: string;
+      kind: 'file' | 'folder';
+      content?: string;
+    }): Promise<{ ok: boolean; path?: string; name?: string; error?: string }> {
+      const bridged = await callBridge('create_workspace_item', {
+        project_folder: payload.projectFolder,
+        relative_path: payload.relativePath,
+        kind: payload.kind,
+        content: payload.content || '',
+      });
+      if (bridged) return bridged;
+      return { ok: false, error: 'Bridge not available' };
+    },
+
+    async renameItem(payload: {
+      projectFolder?: string;
+      oldPath: string;
+      newName: string;
+    }): Promise<{ ok: boolean; new_path?: string; error?: string }> {
+      const bridged = await callBridge('rename_workspace_item', {
+        project_folder: payload.projectFolder,
+        old_path: payload.oldPath,
+        new_name: payload.newName,
+      });
       if (bridged) return bridged;
       return { ok: false, error: 'Bridge not available' };
     },
@@ -355,74 +386,6 @@ export const api = {
   },
 
   // --------------------------------------------------------------------------
-  // Job Process Supervisor (Rule E & G)
-  // --------------------------------------------------------------------------
-  jobs: {
-    async listJobs(): Promise<JobRecord[]> {
-      const bridged = await callBridge('list_background_jobs');
-      if (bridged && Array.isArray(bridged)) return bridged;
-      return [];
-    },
-
-    async stopJob(jobId: string): Promise<boolean> {
-      const bridged = await callBridge('cancel_background_job', { job_id: jobId });
-      if (bridged) return true;
-      return false;
-    },
-
-    async getJobLogs(jobId: string, lines: number = 200): Promise<{ logs: string[] }> {
-      const bridged = await callBridge('get_job_logs', { job_id: jobId, lines });
-      if (bridged && bridged.logs) return bridged;
-      return { logs: [] };
-    },
-  },
-
-  // --------------------------------------------------------------------------
-  // Orchid Security Kernel (Rule F)
-  // --------------------------------------------------------------------------
-  orchid: {
-    async listEvaluations(limit: number = 50): Promise<OrchidEvaluation[]> {
-      const bridged = await callBridge('get_safety_evaluations', { limit });
-      if (bridged && Array.isArray(bridged)) return bridged;
-
-      // Fallback
-      return [
-        {
-          verdict: 'ALLOW',
-          rule_name: 'rule_allow_venv_dependency_install',
-          reason: 'Package installation into project isolated virtual environment (.venv) is safe and permitted.',
-          action_type: 'shell_run',
-          action_target: '.venv/Scripts/pip install django',
-          timestamp: new Date().toLocaleTimeString(),
-        },
-        {
-          verdict: 'ALLOW',
-          rule_name: 'rule_allow_project_file_write',
-          reason: 'File write is contained strictly inside project folder.',
-          action_type: 'write_file',
-          action_target: 'manage.py',
-          timestamp: new Date().toLocaleTimeString(),
-        },
-      ];
-    },
-
-    async listPendingApprovals(): Promise<PendingApproval[]> {
-      const bridged = await callBridge('list_pending_approvals');
-      if (bridged && Array.isArray(bridged)) return bridged;
-      return [];
-    },
-
-    async decideApproval(approvalId: string, decision: 'APPROVE' | 'DENY'): Promise<boolean> {
-      const bridged = await callBridge('decide_approval', {
-        approval_id: approvalId,
-        decision,
-      });
-      if (bridged) return true;
-      return true;
-    },
-  },
-
-  // --------------------------------------------------------------------------
   // Memory & System Telemetry
   // --------------------------------------------------------------------------
   memory: {
@@ -430,40 +393,93 @@ export const api = {
       const bridged = await callBridge('get_user_memory');
       if (bridged && bridged.memory !== undefined) return bridged.memory;
 
-      const res = await fetch('/api/memory').catch(() => null);
-      if (res && res.ok) {
-        const data = await res.json();
-        return data.memory || '';
-      }
-      return '';
+      const res = await fetch('/api/memory');
+      const data = await responseJson<{ memory?: string }>(res, 'Loading memory');
+      if (typeof data.memory !== 'string') throw new Error('Stored memory has an invalid format.');
+      return data.memory;
     },
 
     async saveMemory(content: string): Promise<boolean> {
       const bridged = await callBridge('save_user_memory', { content });
-      if (bridged) return true;
+      if (bridged !== null) {
+        assertSaved(bridged, 'Saving memory');
+        return true;
+      }
 
       const res = await fetch('/api/memory', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content }),
-      }).catch(() => null);
-      return res ? res.ok : true;
+      });
+      await responseJson(res, 'Saving memory');
+      return true;
+    },
+
+    async getLobes(): Promise<MemoryLobe[]> {
+      const bridged = await callBridge('get_memory_lobes');
+      if (Array.isArray(bridged)) return bridged;
+
+      const res = await fetch('/api/memory/lobes');
+      const data = await responseJson<{ lobes?: MemoryLobe[] }>(res, 'Loading memory lobes');
+      return data.lobes || [];
+    },
+
+    async getLobe(id: string): Promise<string> {
+      const bridged = await callBridge('get_memory_lobe', { lobe_id: id });
+      if (bridged && typeof bridged.content === 'string') return bridged.content;
+
+      const res = await fetch(`/api/memory/lobes/${encodeURIComponent(id)}`);
+      const data = await responseJson<{ content?: string }>(res, `Loading memory lobe ${id}`);
+      return data.content || '';
+    },
+
+    async saveLobe(id: string, content: string, force?: boolean): Promise<boolean> {
+      const bridged = await callBridge('save_memory_lobe', { lobe_id: id, content, force });
+      if (bridged !== null) {
+        assertSaved(bridged, `Saving memory lobe ${id}`);
+        return true;
+      }
+
+      const res = await fetch(`/api/memory/lobes/${encodeURIComponent(id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content, force }),
+      });
+      await responseJson(res, `Saving memory lobe ${id}`);
+      return true;
+    },
+
+    async searchLobes(query: string, lobeId?: string): Promise<MemorySearchResult[]> {
+      const bridged = await callBridge('search_memory_lobes', { query, lobe_id: lobeId });
+      if (bridged && Array.isArray(bridged.results)) return bridged.results;
+
+      const res = await fetch(`/api/memory/search?query=${encodeURIComponent(query)}&lobe=${encodeURIComponent(lobeId || '')}`);
+      const data = await responseJson<{ results?: MemorySearchResult[] }>(res, 'Searching memory lobes');
+      return data.results || [];
     },
 
     async synthesize(notes: string, customApiKey?: string, model?: string): Promise<string> {
-      const bridged = await callBridge('synthesize_memory', { notes, customApiKey, model });
-      if (bridged && bridged.memory) return bridged.memory;
+      const bridged = (await callBridge('synthesize_memory', { notes, customApiKey, model }))
+        || (await callBridge('import_memory_ai', { notes, customApiKey, model }));
+      if (bridged !== null) {
+        if (bridged.error) throw new Error(bridged.error);
+        if (bridged.saved === false || bridged.status === 'error') {
+          throw new Error(bridged.error || 'Synthesized memory could not be saved.');
+        }
+        if (bridged.memory) return bridged.memory;
+        throw new Error('Memory synthesis returned no saved memory.');
+      }
 
       const res = await fetch('/api/memory/import', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ notes, customApiKey, model }),
-      }).catch(() => null);
-      if (res && res.ok) {
-        const data = await res.json();
-        return data.memory || '';
+      });
+      const data = await responseJson<{ memory?: string }>(res, 'Synthesizing memory');
+      if (typeof data.memory !== 'string' || !data.memory.trim()) {
+        throw new Error('Memory synthesis completed without returning saved memory.');
       }
-      return notes;
+      return data.memory;
     },
   },
 
@@ -475,49 +491,48 @@ export const api = {
       const bridged = await callBridge('get_system_status');
       if (bridged && bridged.os_name) return bridged;
 
-      const res = await fetch('/api/system-status').catch(() => null);
-      if (res && res.ok) {
-        return await res.json();
-      }
-      return null;
+      const res = await fetch('/api/system-status');
+      return await responseJson<SystemTelemetry>(res, 'Loading system status');
     },
 
     async getPermissions(): Promise<Record<string, boolean>> {
       const bridged = await callBridge('get_permissions');
       if (bridged && typeof bridged === 'object') return bridged;
-      try {
-        const saved = localStorage.getItem('zeno_permissions');
-        if (saved) return JSON.parse(saved);
-      } catch {}
-      return {
-        file_read: true,
-        file_write: true,
-        python_exec: true,
-        web_search: true,
-        screen_capture: false,
-        clipboard: false,
-        app_launch: false,
-        dev_tools: true,
-      };
+      // Fallback to Express backend
+      const res = await fetch('/api/permissions');
+      return await responseJson<Record<string, boolean>>(res, 'Loading permissions');
     },
 
     async savePermissions(permissions: Record<string, boolean>): Promise<boolean> {
       const bridged = await callBridge('save_all_permissions', { permissions });
-      localStorage.setItem('zeno_permissions', JSON.stringify(permissions));
-      if (bridged) return true;
+      if (bridged !== null) {
+        assertSaved(bridged, 'Saving permissions');
+        return true;
+      }
+      // Fallback to Express backend
+      const res = await fetch('/api/permissions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ permissions }),
+      });
+      await responseJson(res, 'Saving permissions');
       return true;
     },
 
     async saveApiKeys(slots: { provider: string; key: string }[]): Promise<boolean> {
       const bridged = await callBridge('save_settings', { apiKeySlots: slots });
-      if (bridged !== null) return true;
+      if (bridged !== null) {
+        assertSaved(bridged, 'Saving API keys');
+        return true;
+      }
       // Fallback to Express backend
       const res = await fetch('/api/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ apiKeySlots: slots }),
-      }).catch(() => null);
-      return res ? res.ok : false;
+      });
+      await responseJson(res, 'Saving API keys');
+      return true;
     },
 
     async loadApiKeys(): Promise<{ provider: string; key: string }[] | null> {
@@ -532,6 +547,53 @@ export const api = {
         return slots.length > 0 ? slots : null;
       }
       return null;
+    },
+
+    async loadAllSettings(): Promise<Record<string, any> | null> {
+      const bridged = await callBridge('get_settings');
+      if (bridged) return bridged;
+
+      // Fallback to Express backend
+      const res = await fetch('/api/settings');
+      return await responseJson<Record<string, any>>(res, 'Loading settings');
+    },
+
+    async saveActiveModel(model: string): Promise<boolean> {
+      const bridged = await callBridge('save_settings', { activeModel: model });
+      if (bridged !== null) {
+        assertSaved(bridged, 'Saving active model');
+        return true;
+      }
+
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ activeModel: model }),
+      });
+      await responseJson(res, 'Saving active model');
+      return true;
+    },
+
+    async getAvailableModels(customApiKey?: string): Promise<string[]> {
+      const bridged = await callBridge('list_available_models', customApiKey ? { customApiKey } : undefined);
+      if (Array.isArray(bridged) && bridged.length > 0) return bridged;
+      return [];
+    },
+
+    async saveWorkspaceDir(dir: string): Promise<boolean> {
+      const bridged = await callBridge('save_settings', { defaultWorkspace: dir });
+      if (bridged !== null) {
+        assertSaved(bridged, 'Saving workspace directory');
+        return true;
+      }
+
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ defaultWorkspace: dir }),
+      });
+      await responseJson(res, 'Saving workspace directory');
+      return true;
     },
   },
 

@@ -1,0 +1,76 @@
+## main...origin/main
+ M BUGS.md
+ M README.md
+ M build_desktop.py
+ M create_desktop_shortcut.ps1
+ M main.py
+ M server.ts
+ M src/App.tsx
+ M src/components/layout/Header.tsx
+ M src/components/layout/Sidebar.tsx
+ M src/pages/AgentWorkspacePage.tsx
+ M src/pages/AssistantPage.tsx
+ M src/pages/MemoryPage.tsx
+ M src/pages/SettingsPage.tsx
+ M src/services/api.ts
+ M src/types/index.ts
+ M zeno/agent.py
+ M zeno/agent_runs.json
+ M zeno/assistant_chats.json
+ M zeno/chat_manager.py
+ M zeno/desktop_api.py
+ M zeno/engine/api_handlers.py
+ M zeno/engine/jobs.py
+ M zeno/engine/storage.py
+ M zeno/engine/workspace.py
+ M zeno/main.py
+ M zeno/memory.py
+ M zeno/permissions.py
+ M zeno/safety/command_guard.py
+ M zeno/safety/notifications.py
+ M zeno/safety/observer.py
+ M zeno/safety/worker.py
+ M zeno/safety/worktree.py
+ M zeno/settings.py
+ M zeno/tools/__init__.py
+ M zeno/tools/app_tools.py
+ M zeno/tools/dev_tools.py
+ M zeno/tools/memory_tools.py
+ M zeno/tools/python_tools.py
+ M zeno/tools/screen_tools.py
+ M zeno/tools/web_tools.py
+?? .zeno_logs/
+?? AGENT_WORKSPACE_LOGIC.md
+?? python-tkinter-2d-street/
+?? src/components/common/AgentWorkModal.tsx
+?? src/components/common/ErrorBoundary.tsx
+?? src/components/common/ScreenshotTargetModal.tsx
+?? src/pages/GladiolusPage.tsx
+?? tests/benchmark_runner.py
+?? tests/test_agent_mentality_and_context.py
+?? tests/test_agent_quality_gates.py
+?? tests/test_agent_run_recovery.py
+?? tests/test_desktop_persistence_routes.py
+?? tests/test_persistence.py
+?? tests/test_v2_m1_orchestrator.py
+?? tests/test_v2_m2_core_services.py
+?? tests/test_v2_m3_orchestration_phases.py
+?? tests/test_v2_m4_gladiolus_gates.py
+?? tests/test_v2_m5_unit_loop_and_triage.py
+?? tests/test_v2_m6_integration_and_audit.py
+?? tests/test_v2_orchestrator_complete.py
+?? zeno/agents/
+?? zeno/engine/context_pack.py
+?? zeno/engine/coverage.py
+?? zeno/engine/escalation.py
+?? zeno/engine/ledger.py
+?? zeno/engine/llm_client.py
+?? zeno/engine/models.py
+?? zeno/engine/orchestrator.py
+?? zeno/engine/planner.py
+?? zeno/engine/playbooks/
+?? zeno/engine/snapshots.py
+?? zeno/engine/triage.py
+?? zeno/engine/v2_execution.py
+?? zeno/engine/validators.py
+?? zeno/persistence.py

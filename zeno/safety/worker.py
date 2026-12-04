@@ -191,6 +191,8 @@ def _job_worker_wrapper(
                 if not valid:
                     raise RuntimeError(f"Command rejected by guard: {err}")
 
+                from zeno.engine.jobs import get_windows_subprocess_kwargs
+
                 proc = subprocess.Popen(
                     cmd_args,
                     cwd=cwd,
@@ -198,6 +200,7 @@ def _job_worker_wrapper(
                     stderr=subprocess.PIPE,
                     text=True,
                     shell=False,
+                    **get_windows_subprocess_kwargs(),
                 )
                 with _lock:
                     _active_processes[job_id] = proc.pid

@@ -10,7 +10,7 @@ Enforces Rule A:
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 import json
 import logging
@@ -20,6 +20,7 @@ import time
 from typing import Any, Optional
 
 from zeno.settings import BASE_DIR, CHATS_METADATA_PATH
+from zeno.persistence import atomic_write_json
 
 logger = logging.getLogger("zeno.storage")
 
@@ -50,6 +51,16 @@ class AssistantThread:
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "AssistantThread":
+        valid_keys = {f.name for f in fields(cls)}
+        filtered = {k: v for k, v in data.items() if k in valid_keys}
+        if "id" not in filtered:
+            filtered["id"] = f"thread-{int(time.time() * 1000)}"
+        if "title" not in filtered:
+            filtered["title"] = "New Conversation"
+        return cls(**filtered)
+
 
 @dataclass
 class AgentRunRecord:
@@ -66,13 +77,24 @@ class AgentRunRecord:
     model_used: str = "gemini-2.5-flash"
     tokens: dict[str, int] = field(default_factory=lambda: {"input": 0, "output": 0})
     error_summary: Optional[str] = None
-    evidence_screenshots: list[str] = field(default_factory=list)
     active_step_id: Optional[str] = None
     total_steps: int = 0
     verified_steps: int = 0
+    thinking_mentality: str = "Basic"  # Basic (fast/proactive), Medium (balanced), Expert (deep scrutiny)
+    evidence_screenshots: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "AssistantThread":
+        valid_keys = {f.name for f in fields(cls)}
+        filtered = {k: v for k, v in data.items() if k in valid_keys}
+        if "id" not in filtered:
+            filtered["id"] = f"thread-{int(time.time() * 1000)}"
+        if "title" not in filtered:
+            filtered["title"] = "New Conversation"
+        return cls(**filtered)
 
 
 class StorageManager:
@@ -141,12 +163,10 @@ class StorageManager:
                     migrated_assistant.append(thread.to_dict())
 
             if need_assistant and migrated_assistant:
-                with open(ASSISTANT_CHATS_PATH, "w", encoding="utf-8") as f:
-                    json.dump(migrated_assistant, f, indent=2)
+                atomic_write_json(ASSISTANT_CHATS_PATH, migrated_assistant)
 
             if need_agent and migrated_agent:
-                with open(AGENT_RUNS_PATH, "w", encoding="utf-8") as f:
-                    json.dump(migrated_agent, f, indent=2)
+                atomic_write_json(AGENT_RUNS_PATH, migrated_agent)
 
             # Preserve backup
             shutil.copyfile(CHATS_METADATA_PATH, BASE_DIR / "chats.json.bak")
@@ -154,15 +174,26 @@ class StorageManager:
 
         except Exception as exc:
             logger.error("Migration error from chats.json: %s", exc)
+            raise
 
     def _load_assistant_threads(self) -> list[AssistantThread]:
         if ASSISTANT_CHATS_PATH.exists():
             try:
                 with open(ASSISTANT_CHATS_PATH, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                return [AssistantThread(**item) for item in data if isinstance(item, dict)]
+                if not isinstance(data, list):
+                    raise ValueError("Stored assistant conversations must be a JSON array.")
+                valid_keys = {f.name for f in fields(AssistantThread)}
+                threads = []
+                for item in data:
+                    if not isinstance(item, dict):
+                        raise ValueError("Stored assistant conversation entries must be JSON objects.")
+                    filtered = {k: v for k, v in item.items() if k in valid_keys}
+                    threads.append(AssistantThread(**filtered))
+                return threads
             except Exception as exc:
                 logger.error("Failed to load assistant_chats.json: %s", exc)
+                raise
         return []
 
     def _load_agent_runs(self) -> list[AgentRunRecord]:
@@ -170,24 +201,34 @@ class StorageManager:
             try:
                 with open(AGENT_RUNS_PATH, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                return [AgentRunRecord(**item) for item in data if isinstance(item, dict)]
+                if not isinstance(data, list):
+                    raise ValueError("Stored agent runs must be a JSON array.")
+                valid_keys = {f.name for f in fields(AgentRunRecord)}
+                runs = []
+                for item in data:
+                    if not isinstance(item, dict):
+                        raise ValueError("Stored agent run entries must be JSON objects.")
+                    filtered = {k: v for k, v in item.items() if k in valid_keys}
+                    runs.append(AgentRunRecord(**filtered))
+                return runs
             except Exception as exc:
                 logger.error("Failed to load agent_runs.json: %s", exc)
+                raise
         return []
 
     def save_assistant_threads(self) -> None:
         try:
-            with open(ASSISTANT_CHATS_PATH, "w", encoding="utf-8") as f:
-                json.dump([t.to_dict() for t in self.assistant_threads], f, indent=2)
+            atomic_write_json(ASSISTANT_CHATS_PATH, [t.to_dict() for t in self.assistant_threads])
         except Exception as exc:
             logger.error("Failed to save assistant_chats.json: %s", exc)
+            raise
 
     def save_agent_runs(self) -> None:
         try:
-            with open(AGENT_RUNS_PATH, "w", encoding="utf-8") as f:
-                json.dump([r.to_dict() for r in self.agent_runs], f, indent=2)
+            atomic_write_json(AGENT_RUNS_PATH, [r.to_dict() for r in self.agent_runs])
         except Exception as exc:
             logger.error("Failed to save agent_runs.json: %s", exc)
+            raise
 
     # -------------------------------------------------------------------------
     # Assistant Thread Methods
@@ -222,11 +263,25 @@ class StorageManager:
                 return r
         return None
 
+    def delete_agent_run(self, run_id: str) -> bool:
+        """Delete a run record without deleting its project workspace."""
+        existing_runs = self.agent_runs
+        self.agent_runs = [run for run in existing_runs if run.id != run_id]
+        if len(self.agent_runs) == len(existing_runs):
+            return False
+        try:
+            self.save_agent_runs()
+        except Exception:
+            self.agent_runs = existing_runs
+            raise
+        return True
+
     def enqueue_agent_run(
         self,
         task_prompt: str,
         title: str,
         project_folder: str,
+        thinking_mentality: str = "Basic",
     ) -> AgentRunRecord:
         """Create a new run and place it in the queue."""
         rid = f"run-{int(time.time() * 1000)}"
@@ -238,6 +293,7 @@ class StorageManager:
             workspace_name=Path(project_folder).name,
             status="queued",
             created_at=time.time(),
+            thinking_mentality=thinking_mentality,
         )
         self.agent_runs.insert(0, run)
         self.save_agent_runs()

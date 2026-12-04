@@ -1,0 +1,13 @@
+.hdr { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 16px; height: 56px; padding: 0 24px; border-bottom: 1px solid var(--line); color: var(--text); font: 400 14px/21px 'Hanken Grotesk Variable', 'Hanken Grotesk', 'Segoe UI', sans-serif; user-select: none; }
+.hdr-title { margin: 0; white-space: nowrap; font: 700 22px/28px 'Bricolage Grotesque Variable', 'Bricolage Grotesque', 'Segoe UI', sans-serif; font-variation-settings: 'wdth' 82; }
+.hdr-controls { display: flex; align-items: center; gap: 24px; min-width: 0; }
+.hdr-stats { display: flex; gap: 16px; margin: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.hdr-stats div { display: flex; gap: 6px; }
+.hdr-stats dt { color: var(--text-3); }
+.hdr-stats dd { margin: 0; color: var(--text-2); }
+.hdr-model { max-width: 260px; height: 32px; padding: 0 8px; background: transparent; color: var(--text); border: 1px solid var(--line-strong); border-radius: 6px; font: inherit; font-size: 13px; cursor: pointer; }
+.hdr-model:hover { background: var(--surface-2); }
+.hdr-model:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.hdr-model option { background: Canvas; color: CanvasText; }
+
+@media (max-width: 1023px) { .hdr-stats { display: none; } }

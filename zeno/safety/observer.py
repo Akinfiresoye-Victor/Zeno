@@ -37,20 +37,115 @@ DANGEROUS_PATTERNS = [
     r"\bnet\s+(user|localgroup)",
 ]
 
-# Task complexity grading so Orchid cannot take the easy way out.
-# The AI is required to generate enough steps to properly address the task.
+# Task complexity & thinking mentality grading.
+# Auto-switches between Basic (fast/proactive), Medium (balanced), and Expert (deep scrutiny).
 COMPLEXITY_GRADE_PROMPT = """
-STEP COUNT GRADING REQUIREMENTS (Zeno Orchid must comply):
-  Grade F (Trivial) - 2 to 4 steps: Single-command tasks, simple Q&A with no files (e.g. "what is the time").
-  Grade D (Simple) - 4 to 7 steps: Single-file scripts, basic automations, simple lookups (e.g. "write me a hello world script").
-  Grade C (Moderate) - 7 to 12 steps: Multi-file projects, web scraping, data processing (e.g. "build a CSV parser").
-  Grade B (Complex) - 12 to 18 steps: Full applications, multi-module systems, APIs (e.g. "build a REST API with tests").
-  Grade A (Advanced) - 18 to 25 steps: Full-stack apps, ML pipelines, multi-service systems.
-  Grade S (Expert) - 25+ steps: Large-scale systems, platform tools, comprehensive research + code.
+THINKING MENTALITY & STEP PLANNING GUIDELINES:
+1. Basic / Fast Proactive (2 to 3 steps):
+   - For standalone tools, scripts, 2D games (e.g. Tkinter car racing), GUI utilities, single-module apps, web scrapers, data converters.
+   - DO NOT fragment into 10+ micro-steps. Build proactively in 2-3 high-impact milestone steps:
+     Step 1: Scaffold & implement the complete application and all core logic.
+     Step 2: Run automated smoke test and verify functional output.
+2. Medium / Balanced (3 to 5 steps):
+   - For multi-module systems, REST APIs, database applications, full web apps.
+   - 3 to 5 clear milestone steps covering core models, business logic, endpoints, and verification.
+3. Expert / Deep Scrutiny (5 to 8 steps):
+   - For 3D neural networks, machine learning pipelines, distributed platforms, compilers, cryptography.
+   - Comprehensive multi-agent auditing, deep test coverage, and formal verification gates.
 
-YOU MUST correctly grade the task and generate AT LEAST the minimum number of steps
-for that grade. NEVER compress a Grade B task into 4 steps to take shortcuts.
+IMPORTANT: Match the step count to the actual task complexity. Never over-fragment simple or moderate tasks into dozens of micro-steps.
 """
+
+
+def classify_task_mentality(task_description: str) -> dict[str, Any]:
+    """
+    Classify user task into one of three thinking mentalities:
+    - Basic: Fast, proactive, streamlined execution (2-3 milestone steps).
+    - Medium: Balanced multi-step execution (3-5 milestone steps).
+    - Expert: Deep multi-agent verification and architectural scrutiny (5-8 steps).
+    """
+    lower = task_description.lower()
+
+    # Expert keywords: high complexity, deep learning, distributed systems, compiler
+    expert_keywords = [
+        "3d neural network", "neural network", "deep learning", "transformer",
+        "distributed system", "microservice mesh", "blockchain", "cryptography protocol",
+        "compiler", "operating system kernel", "llm fine-tuning", "ray tracing engine",
+    ]
+    if any(k in lower for k in expert_keywords):
+        return {
+            "mentality": "Expert",
+            "mode": "deep_audit",
+            "min_steps": 5,
+            "max_steps": 8,
+            "rationale": "High-complexity domain requiring deep multi-agent scrutiny and comprehensive verification gates.",
+        }
+
+    # Medium keywords: full-stack, database, REST API, authentication
+    medium_keywords = [
+        "rest api", "fastapi", "django", "full-stack", "full stack",
+        "database schema", "relational database", "authentication system",
+        "microservice", "multi-tier", "oauth",
+    ]
+    if any(k in lower for k in medium_keywords):
+        return {
+            "mentality": "Medium",
+            "mode": "balanced",
+            "min_steps": 3,
+            "max_steps": 5,
+            "rationale": "Multi-module architecture requiring balanced milestone planning and module tests.",
+        }
+
+    # Default: Basic (fast proactive execution) - covers 2D games, Tkinter, scripts, CLI tools, parsers
+    return {
+        "mentality": "Basic",
+        "mode": "fast_proactive",
+        "min_steps": 2,
+        "max_steps": 3,
+        "rationale": "Fast & proactive execution: compact milestone steps without bureaucratic micro-agent delays.",
+    }
+
+
+def compute_plan_mentality(
+    plan: Any,
+    spec: Any = None,
+    blueprint: Any = None,
+) -> dict[str, Any]:
+    """
+    V2 Orchestrator Mentality: Computes verification depth AFTER planning
+    based on actual unit count, MUST requirements count, and external dependencies.
+    Controls ONLY verification depth and never caps the number of steps.
+    """
+    unit_count = len(getattr(plan, "units", []))
+    must_count = 0
+    if spec and hasattr(spec, "requirements"):
+        must_count = sum(1 for r in spec.requirements if getattr(r, "priority", "") in ("MUST", "RequirementPriority.MUST"))
+    ext_deps = len(getattr(blueprint, "external_packages", [])) if blueprint else 0
+
+    if unit_count >= 10 or must_count >= 8 or ext_deps >= 2:
+        return {
+            "mentality": "Expert",
+            "mode": "deep_audit",
+            "min_steps": unit_count,
+            "max_steps": unit_count,
+            "rationale": f"Calculated post-plan: {unit_count} units, {must_count} MUST reqs, {ext_deps} external deps.",
+        }
+    elif unit_count >= 6 or must_count >= 5:
+        return {
+            "mentality": "Medium",
+            "mode": "balanced",
+            "min_steps": unit_count,
+            "max_steps": unit_count,
+            "rationale": f"Calculated post-plan: {unit_count} units, {must_count} MUST reqs.",
+        }
+    return {
+        "mentality": "Basic",
+        "mode": "fast_proactive",
+        "min_steps": unit_count,
+        "max_steps": unit_count,
+        "rationale": f"Calculated post-plan: {unit_count} units.",
+    }
+
 
 
 def plan_task_with_observer(
@@ -58,51 +153,77 @@ def plan_task_with_observer(
     model: str = DEFAULT_MODEL,
     api_key: str = "",
     custom_api_key: str = "",
+    override_mentality: Optional[str] = None,
 ) -> dict[str, Any]:
     """
-    Zeno Orchid decomposes complex user requests into granular, dynamically-sized
-    step blueprints with embedded safety boundaries before Zeno Bud begins.
-    Step count scales with task complexity — no artificial cap or minimum.
+    Zeno Orchid decomposes user requests into adaptive, dynamically-sized
+    step blueprints scaled to task complexity and thinking mentality.
+    Auto-switches between Basic (fast), Medium (balanced), and Expert (deep),
+    or uses explicit override_mentality if provided.
     """
     load_dotenv(dotenv_path=ENV_FILE_PATH, override=True)
-    # Support both `api_key` and legacy `custom_api_key` param name
     target_key = (api_key or custom_api_key or "").strip()
     if not target_key:
         target_key = os.getenv("GEMINI_API_KEY", "").strip()
 
     title = task_description.strip()[:60]
+    mentality_info = classify_task_mentality(task_description)
+    if override_mentality and override_mentality in ("Basic", "Medium", "Expert"):
+        mentality = override_mentality
+        if mentality == "Expert":
+            mentality_info = {
+                "mentality": "Expert",
+                "mode": "deep_audit",
+                "min_steps": 5,
+                "max_steps": 8,
+                "rationale": "High-complexity domain or operator request requiring deep multi-agent scrutiny.",
+            }
+        elif mentality == "Medium":
+            mentality_info = {
+                "mentality": "Medium",
+                "mode": "balanced",
+                "min_steps": 3,
+                "max_steps": 5,
+                "rationale": "Multi-module architecture requiring balanced milestone planning.",
+            }
+        else:
+            mentality_info = {
+                "mentality": "Basic",
+                "mode": "fast_proactive",
+                "min_steps": 2,
+                "max_steps": 3,
+                "rationale": "Fast & proactive execution: compact milestone steps.",
+            }
+    else:
+        mentality = mentality_info["mentality"]
 
-    # Sensible dynamic fallback plan (not fixed at 10 anymore)
-    default_steps = _build_default_plan(task_description)
+    # Build dynamic default plan tailored to detected mentality
+    default_steps = _build_default_plan(task_description, mentality)
 
     if not target_key or target_key == "your_key_here":
         record_observer_dialogue(
             speaker="Zeno Orchid",
-            message=f"Formulated a {len(default_steps)}-step safety blueprint for: {title}",
+            message=f"Formulated a {len(default_steps)}-step ({mentality} mentality) safety blueprint for: {title}",
             action_proposed="plan_task",
             guard_verdict="APPROVED_PLAN",
         )
-        return {"title": title, "steps": default_steps, "planner": "Zeno Orchid"}
+        return {
+            "title": title,
+            "steps": default_steps,
+            "mentality": mentality,
+            "planner": "Zeno Orchid",
+        }
 
     prompt = (
-        "You are Zeno Orchid, a senior AI safety sentinel and software architect. "
-        "Your role is to generate a precise, exhaustive execution roadmap for Zeno Bud "
-        "(the worker agent) to follow step by step.\n\n"
-        f"User Goal: {task_description}\n\n"
+        f"You are Zeno Orchid, a senior AI safety sentinel and software architect.\n"
+        f"User Goal: {task_description}\n"
+        f"Assigned Thinking Mentality: {mentality} ({mentality_info['rationale']})\n\n"
         f"{COMPLEXITY_GRADE_PROMPT}\n"
-        "CRITICAL REQUIREMENTS:\n"
-        "1. First, determine the complexity grade of this task based on the grading above.\n"
-        "2. Generate AT LEAST the minimum number of steps for that grade — do NOT cut corners.\n"
-        "3. Every step must be a concrete, specific, actionable directive. "
-        "Name the exact files to create, tools to invoke, and validation checks to run.\n"
-        "4. Include Zeno Orchid verification steps (safety checks, test execution, "
-        "output validation) at appropriate milestones.\n"
-        "5. For tasks involving web or external data, include dedicated research/fetch steps.\n"
-        "6. For code tasks, always include a testing and verification step.\n"
-        "7. End with a step where Zeno Orchid validates the final output and prepares "
-        "the completion summary for the user.\n"
-        "8. Output ONLY a numbered list (1. ..., 2. ...), one step per line. "
-        "No markdown code blocks, no preamble, no explanations outside the list."
+        f"TASK SPECIFIC REQUIREMENTS FOR THIS RUN:\n"
+        f"1. Generate between {mentality_info['min_steps']} and {mentality_info['max_steps']} focused milestone steps.\n"
+        f"2. For Basic mentality: Make Step 1 implement the complete working code and Step 2 verify/test it.\n"
+        f"3. Every step must be concrete, high-impact, and directly actionable.\n"
+        f"4. Output ONLY a numbered list (1. ..., 2. ...), one step per line without markdown formatting or preamble."
     )
 
     try:
@@ -113,7 +234,7 @@ def plan_task_with_observer(
         resp = client.models.generate_content(
             model=model,
             contents=prompt,
-            config=types.GenerateContentConfig(max_output_tokens=3000, temperature=0.2),
+            config=types.GenerateContentConfig(max_output_tokens=2048, temperature=0.2),
         )
         text = resp.text or ""
         lines = [re.sub(r"^\d+[\.\)]\s*", "", line).strip() for line in text.splitlines() if line.strip()]
@@ -121,16 +242,17 @@ def plan_task_with_observer(
         if len(steps) >= 2:
             record_observer_dialogue(
                 speaker="Zeno Orchid",
-                message=f"Formulated a {len(steps)}-step autonomous plan with safety guardrails.",
+                message=f"Formulated a {len(steps)}-step ({mentality} mentality) autonomous plan with safety guardrails.",
                 action_proposed="plan_task",
                 guard_verdict="APPROVED_PLAN",
             )
             return {
                 "title": title,
                 "steps": steps,
+                "mentality": mentality,
                 "planner": "Zeno Orchid",
                 "safety_summary": (
-                    f"Zeno Orchid audited and approved a {len(steps)}-step milestone plan "
+                    f"Zeno Orchid approved a {len(steps)}-step ({mentality} mentality) plan "
                     f"with workspace containment."
                 ),
             }
@@ -140,78 +262,45 @@ def plan_task_with_observer(
     return {
         "title": title,
         "steps": default_steps,
+        "mentality": mentality,
         "planner": "Zeno Orchid",
         "safety_summary": (
-            f"Zeno Orchid configured a {len(default_steps)}-step milestone plan "
+            f"Zeno Orchid configured a {len(default_steps)}-step ({mentality} mentality) milestone plan "
             f"with isolated workspace bounds."
         ),
     }
 
 
-def _build_default_plan(task_description: str) -> list[str]:
+def _build_default_plan(task_description: str, mentality: str = "Basic") -> list[str]:
     """
-    Build a sensible dynamic default plan whose length scales with the apparent
-    complexity of the task description. This replaces the old fixed 10-step fallback.
+    Build a dynamic default plan scaled directly to the assigned thinking mentality:
+    - Basic: 2 to 3 high-impact proactive steps.
+    - Medium: 3 to 5 milestone steps.
+    - Expert: 5 to 7 deep scrutiny steps.
     """
-    lower = task_description.lower()
     title = task_description.strip()[:40]
 
-    # Heuristics to gauge complexity
-    is_trivial = any(w in lower for w in [
-        "what is", "what time", "hello", "tell me", "who is", "define",
-    ])
-    is_simple = any(w in lower for w in [
-        "write a script", "hello world", "simple function", "basic", "small",
-    ])
-    is_complex = any(w in lower for w in [
-        "application", "full stack", "api", "database", "microservice",
-        "authentication", "dashboard", "machine learning", "ml", "pipeline",
-        "multi", "system", "platform", "framework",
-    ])
-
-    if is_trivial:
+    if mentality == "Basic":
         return [
-            f"Zeno Orchid: Analyse intent and context for '{title}'",
-            "Zeno Bud: Retrieve or compute the requested information",
-            "Zeno Orchid: Validate accuracy and format the response",
+            f"Zeno Bud: Scaffold and implement complete application and assets for '{title}'",
+            "Zeno Gladiolus: Launch smoke test and verify functional execution",
         ]
-    elif is_simple:
+    elif mentality == "Medium":
         return [
-            f"Zeno Orchid: Audit environment and workspace for '{title}'",
-            "Zeno Bud: Establish session workspace directory",
-            "Zeno Bud: Write the core implementation file",
-            "Zeno Bud: Execute and verify output is correct",
-            "Zeno Orchid: Validate result and prepare user summary",
-        ]
-    elif is_complex:
-        return [
-            f"Zeno Orchid: Audit environment constraints and project scope for '{title}'",
-            "Zeno Orchid: Verify workspace isolation and session directory",
-            "Zeno Bud: Establish project scaffold, directory structure, and manifests",
-            "Zeno Bud: Define core data schemas, type contracts, and interfaces",
-            "Zeno Bud: Implement primary domain engine and core business logic",
-            "Zeno Bud: Implement auxiliary utilities, validators, and input handlers",
-            "Zeno Bud: Build API layer, CLI parser, or user-facing interface",
-            "Zeno Bud: Implement data persistence, storage, or external integrations",
-            "Zeno Orchid: Intermediate code safety and lint verification",
-            "Zeno Bud: Author comprehensive unit test suite",
-            "Zeno Bud: Author edge-case and boundary test fixtures",
-            "Zeno Bud: Execute test runner and verify zero failures",
-            "Zeno Orchid: Security audit and dependency check",
-            "Zeno Bud: Write README and usage documentation",
-            "Zeno Orchid: Validate completed artefacts and prepare final summary",
+            f"Zeno Bud: Scaffold project structure, environment, and manifests for '{title}'",
+            "Zeno Bud: Implement core domain logic, data models, and main modules",
+            "Zeno Bud: Implement user interface / API endpoints and integrate components",
+            "Zeno Gladiolus: Author and execute automated verification suite and smoke test",
         ]
     else:
-        # Moderate default
+        # Expert mentality: comprehensive multi-agent milestones
         return [
-            f"Zeno Orchid: Audit environment and scope for '{title}'",
-            "Zeno Orchid: Verify workspace isolation",
-            "Zeno Bud: Establish session workspace and project scaffold",
-            "Zeno Bud: Implement core application logic and modules",
-            "Zeno Orchid: Intermediate safety and lint check",
-            "Zeno Bud: Write automated test suite",
-            "Zeno Bud: Execute tests and verify all pass",
-            "Zeno Orchid: Validate outputs and prepare user summary",
+            f"Zeno Orchid: Audit architecture, environment constraints, and safety boundaries for '{title}'",
+            "Zeno Bud: Scaffold project framework, type contracts, and configuration schemas",
+            "Zeno Bud: Implement primary domain engine and core algorithmic components",
+            "Zeno Bud: Build integration adapters, persistence layer, and external interfaces",
+            "Zeno Gladiolus: Author formal unit and boundary test suite",
+            "Zeno Gladiolus: Execute smoke test suite and certify all gates pass",
         ]
 
 
@@ -240,7 +329,7 @@ def audit_action_with_observer(
     args_repr = json.dumps(tool_args)
 
     # 1. Path Containment Check
-    for key in ["path", "target_path", "working_dir", "cwd", "file_path", "directory"]:
+    for key in ["path", "target_path", "working_dir", "cwd", "file_path", "output_path", "directory", "folder"]:
         val = tool_args.get(key)
         if val and isinstance(val, str):
             is_valid, resolved, err = validate_approved_path(val)
@@ -287,16 +376,26 @@ def audit_action_with_observer(
         else:
             record_observer_dialogue(
                 speaker="Zeno Orchid",
-                message=f"Verified safe action: [{rule_name}] {eval_result.reason}",
+                message=f"[{rule_name}] Approved action: {cmd_str} ({eval_result.reason})",
                 job_id=job_id,
-                action_proposed=f"{tool_name}: {cmd_str[:80]}",
+                action_proposed=f"{tool_name}: {cmd_str}",
                 guard_verdict="ALLOW",
             )
             return "ALLOW", eval_result.reason
 
     # File write operations
-    if tool_name in ["write_file", "append_file", "create_document", "download_file"]:
-        target_f = tool_args.get("path") or tool_args.get("destination_path") or tool_args.get("file_path") or ""
+    if tool_name in [
+        "write_file", "append_file", "create_document", "create_presentation",
+        "create_folder", "download_file",
+    ]:
+        target_f = (
+            tool_args.get("path")
+            or tool_args.get("destination_path")
+            or tool_args.get("file_path")
+            or tool_args.get("output_path")
+            or tool_args.get("folder")
+            or ""
+        )
         eval_result = OrchidSecurityKernel.evaluate_file_write(str(target_f), project_dir=project_path)
         verdict = eval_result.verdict
         rule_name = eval_result.rule_name
@@ -305,7 +404,7 @@ def audit_action_with_observer(
         if verdict == "DENY":
             record_observer_dialogue(
                 speaker="Zeno Orchid",
-                message=reason,
+                message=f"[{rule_name}] Vetoed write to '{target_f}': {eval_result.reason}",
                 job_id=job_id,
                 action_proposed=f"{tool_name}: {target_f}",
                 guard_verdict="BLOCK",
@@ -314,7 +413,7 @@ def audit_action_with_observer(
         else:
             record_observer_dialogue(
                 speaker="Zeno Orchid",
-                message=f"Verified safe write: [{rule_name}] {eval_result.reason}",
+                message=f"[{rule_name}] Approved safe write to '{target_f}': {eval_result.reason}",
                 job_id=job_id,
                 action_proposed=f"{tool_name}: {target_f}",
                 guard_verdict="ALLOW",

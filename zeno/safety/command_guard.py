@@ -18,12 +18,35 @@ CONFIG_PATH = BASE_DIR / "config" / "agent_safety.json"
 DEFAULT_ALLOWLIST = [
     "git",
     "python",
+    "python3",
+    "py",
     "pip",
+    "pip3",
     "pytest",
     "ruff",
     "mypy",
     "pip-audit",
     "bandit",
+    "node",
+    "nodejs",
+    "npm",
+    "npx",
+    "yarn",
+    "pnpm",
+    "bun",
+    "deno",
+    "cargo",
+    "rustc",
+    "go",
+    "dotnet",
+    "uvicorn",
+    "gunicorn",
+    "waitress",
+    "flask",
+    "django-admin",
+    "streamlit",
+    "vite",
+    "tsc",
 ]
 
 # Disallowed shell chaining and redirection metacharacters
@@ -93,11 +116,7 @@ def parse_and_validate_command(
 
     allowlist = [x.lower() for x in get_command_allowlist()]
 
-    # Special approved pattern: 'python manage.py ...'
-    if exe_name == "python" and len(cmd_args) > 1 and "manage.py" in cmd_args[1].lower():
-        return True, cmd_args, ""
-
-    if exe_name in allowlist:
+    if exe_name.startswith("python") or exe_name.startswith("pip") or exe_name in allowlist:
         return True, cmd_args, ""
 
     allowed_str = ", ".join(allowlist)

@@ -42,12 +42,18 @@ def build_executable() -> int:
         return 1
 
     data_separator = ";" if os_name == "windows" else ":"
+    icon_file = BASE_DIR / "zeno_icon.ico"
+
+    py_exe = sys.executable
+    venv_py = BASE_DIR / ".venv" / "Scripts" / "python.exe"
+    if venv_py.is_file():
+        py_exe = str(venv_py)
 
     cmd = [
-        sys.executable,
+        py_exe,
         "-m",
         "PyInstaller",
-        "--name=Zeno",
+        "--name=ZenoThistle",
         f"--specpath={BASE_DIR / 'build'}",
         "--noconfirm",
         "--clean",
@@ -55,11 +61,20 @@ def build_executable() -> int:
         "--windowed",
         f"--add-data={ZENO_DIR / 'resources'}{data_separator}zeno/resources",
         "--collect-all=webview",
+        "--collect-all=reportlab",
+        "--collect-all=pptx",
         "--copy-metadata=pywebview",
-        str(main_script),
     ]
+
+    if icon_file.exists():
+        cmd.append(f"--icon={icon_file}")
+        cmd.append(f"--add-data={icon_file}{data_separator}.")
+        cmd.append(f"--add-data={icon_file}{data_separator}dist")
+
+    cmd.append(str(main_script))
+
     for frontend_entry in sorted(dist_web.iterdir()):
-        if frontend_entry.is_dir() and frontend_entry.name.lower() == "zeno":
+        if frontend_entry.is_dir() and frontend_entry.name.lower() in {"zeno", "zenothistle"}:
             continue
         destination = f"dist/{frontend_entry.name}" if frontend_entry.is_dir() else "dist"
         cmd.append(f"--add-data={frontend_entry}{data_separator}{destination}")
@@ -68,16 +83,25 @@ def build_executable() -> int:
     try:
         subprocess.run(cmd, check=True, cwd=BASE_DIR)
         print("\n==========================================")
-        print("  Zeno Desktop Executable Build Success! ")
+        print("  ZenoThistle Desktop Build Success! ")
         print("==========================================")
-        print("You can find your packaged executable in:")
-        print(f"  {BASE_DIR / 'dist' / 'Zeno'}")
-        if os_name == "windows":
-            print(f"Executable: {BASE_DIR / 'dist' / 'Zeno' / 'Zeno.exe'}")
+        out_dir = BASE_DIR / "dist" / "ZenoThistle"
+        print(f"You can find your packaged executable in:\n  {out_dir}")
+
+        # Ensure zeno_icon.ico is present in dist/ZenoThistle
+        if icon_file.exists():
+            import shutil
+            shutil.copy2(icon_file, out_dir / "zeno_icon.ico")
+
+        exe_path = out_dir / "ZenoThistle.exe"
+        if os_name == "windows" and exe_path.exists():
+            print(f"Executable: {exe_path}")
+            # Update Windows desktop shortcut
+            update_desktop_shortcut(exe_path, icon_file)
         elif os_name == "darwin":
-            print(f"Executable: {BASE_DIR / 'dist' / 'Zeno' / 'Zeno.app'}")
+            print(f"Executable: {BASE_DIR / 'dist' / 'ZenoThistle' / 'ZenoThistle.app'}")
         else:
-            print(f"Executable: {BASE_DIR / 'dist' / 'Zeno' / 'Zeno'}")
+            print(f"Executable: {BASE_DIR / 'dist' / 'ZenoThistle' / 'ZenoThistle'}")
         return 0
     except subprocess.CalledProcessError as exc:
         print(f"[-] PyInstaller failed with exit code {exc.returncode}")
@@ -85,6 +109,46 @@ def build_executable() -> int:
     except Exception as exc:
         print(f"[-] Build error: {exc}")
         return 1
+
+
+def update_desktop_shortcut(exe_path: Path, icon_path: Path) -> None:
+    """Create or update the Windows Desktop shortcut pointing to the built executable."""
+    try:
+        desktop_dir = Path.home() / "Desktop"
+        shortcut_file = desktop_dir / "ZenoThistle.lnk"
+        work_dir = exe_path.parent
+        target = str(exe_path).replace("'", "''")
+        working = str(work_dir).replace("'", "''")
+        icon = str(icon_path).replace("'", "''")
+        link = str(shortcut_file).replace("'", "''")
+
+        ps_cmd = (
+            f"$ws = New-Object -ComObject WScript.Shell; "
+            f"$s = $ws.CreateShortcut('{link}'); "
+            f"$s.TargetPath = '{target}'; "
+            f"$s.WorkingDirectory = '{working}'; "
+            f"$s.IconLocation = '{icon},0'; "
+            f"$s.Description = 'ZenoThistle Desktop AI Assistant'; "
+            f"$s.Save()"
+        )
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = subprocess.SW_HIDE
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+            startupinfo=startupinfo,
+        )
+        if res.returncode == 0:
+            print(f"[+] Successfully updated Desktop shortcut: {shortcut_file}")
+        else:
+            print(f"[-] Warning updating shortcut: {res.stderr.strip()}")
+    except Exception as err:
+        print(f"[-] Could not update desktop shortcut: {err}")
+
 
 if __name__ == "__main__":
     if check_requirements():

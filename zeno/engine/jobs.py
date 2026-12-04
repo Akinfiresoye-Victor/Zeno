@@ -66,6 +66,18 @@ class JobRecord:
         }
 
 
+def get_windows_subprocess_kwargs() -> dict[str, Any]:
+    """Return creationflags and startupinfo to guarantee no black console window pops up on Windows."""
+    kwargs: dict[str, Any] = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = subprocess.SW_HIDE
+        kwargs["startupinfo"] = startupinfo
+    return kwargs
+
+
 class JobSupervisor:
     """
     Central process supervisor tracking all commands, scripts, and background servers.
@@ -91,7 +103,7 @@ class JobSupervisor:
     def kill_process_tree(self, pid: int) -> bool:
         """
         Kill a process and ALL its children.
-        On Windows, invokes 'taskkill /PID <pid> /T /F'.
+        On Windows, invokes 'taskkill /PID <pid> /T /F' with CREATE_NO_WINDOW.
         Falls back to psutil recursive kill.
         """
         if not pid:
@@ -99,7 +111,7 @@ class JobSupervisor:
 
         logger.info("Terminating process tree for PID %s...", pid)
 
-        # 1. Windows taskkill /T /F
+        # 1. Windows taskkill /T /F without console window
         if sys.platform == "win32":
             try:
                 subprocess.run(
@@ -107,6 +119,7 @@ class JobSupervisor:
                     capture_output=True,
                     timeout=5,
                     check=False,
+                    **get_windows_subprocess_kwargs(),
                 )
             except Exception as exc:
                 logger.warning("taskkill failed for PID %s: %s", pid, exc)
@@ -171,9 +184,8 @@ class JobSupervisor:
 
         # Open log file
         log_fp = open(log_file, "w", encoding="utf-8", errors="replace")
-
         try:
-            # Start process with direct pipes
+            # Start process with direct pipes and no popup console window
             proc = subprocess.Popen(
                 command_args,
                 cwd=str(cwd_path),
@@ -182,6 +194,7 @@ class JobSupervisor:
                 text=True,
                 bufsize=1,
                 shell=False,
+                **get_windows_subprocess_kwargs(),
             )
             record.pid = proc.pid
             self.processes[job_id] = proc
@@ -254,6 +267,51 @@ class JobSupervisor:
                 self.stop_job(jid)
                 stopped_count += 1
         return stopped_count
+
+    def kill_all_jobs(self) -> int:
+        """Terminate all active jobs across all projects."""
+        stopped_count = 0
+        for jid, rec in list(self.jobs.items()):
+            if rec.status == "running":
+                self.stop_job(jid)
+                stopped_count += 1
+        return stopped_count
+
+    def run_command(
+        self,
+        command_args: list[str] | str,
+        cwd: Path | str,
+        job_id: Optional[str] = None,
+        timeout_seconds: Optional[int] = None,
+        log_callback: Optional[Callable[[str], None]] = None,
+    ) -> tuple[int, str, str, int]:
+        """
+        Execute a command synchronously while tracking it in the JobSupervisor,
+        streaming output, and guaranteeing no console popup window on Windows.
+        Returns: (exit_code, stdout, stderr, duration_ms)
+        """
+        start_t = time.time()
+        rec = self.start_job(
+            command_args=command_args,
+            cwd=cwd,
+            job_id=job_id,
+            is_server=False,
+            timeout_seconds=timeout_seconds,
+            log_callback=log_callback,
+        )
+
+        mon_thread = self._monitor_threads.get(rec.job_id)
+        if mon_thread:
+            mon_thread.join(timeout=timeout_seconds)
+            if mon_thread.is_alive():
+                self.stop_job(rec.job_id)
+                rec.status = "failed"
+                rec.exit_code = -1
+
+        duration_ms = int((time.time() - start_t) * 1000)
+        lines = self.log_buffers.get(rec.job_id, [])
+        full_out = "".join(lines)
+        return rec.exit_code if rec.exit_code is not None else 0, full_out, "", duration_ms
 
     def perform_health_check(
         self,

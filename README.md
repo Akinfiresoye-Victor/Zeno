@@ -1,250 +1,174 @@
-# Zeno Desktop AI Assistant
+# ZenoThistle
 
-## 1. Overview and Architecture
+> **The Brain behind ZenoBud** — a local-first desktop AI assistant and orchestrator for your custom sub-agents (**ZenoBuds**). Short name: **Thistle**.
 
-Zeno is a local-first desktop AI assistant, autonomous agentic workspace, and Python pair programmer. It operates inside a native desktop application powered by `pywebview` with a high-throughput, bi-directional Python `js_api` bridge. It pairs local system execution capabilities with safety architecture and model routing across Gemini, Claude, OpenRouter, OpenAI, and Groq.
+---
 
-```
+## 1. Overview & Architecture
+
+**ZenoThistle** (referred to as **Thistle** across the chat interface) is a local-first desktop AI assistant and autonomous agentic workspace. It runs inside a native desktop window powered by `pywebview` with a bi-directional Python `js_api` bridge (`ZenoDesktopApi`), pairing React + TypeScript + Tailwind CSS on the frontend with a modular Python runtime, safety engine, and multi-provider model routing on the backend.
+
+```text
 +-----------------------------------------------------------------------------------+
 |                                  USER INTERFACE                                   |
-|                      Native Desktop Window (pywebview / Edge WebView2)            |
+|                Native Desktop Window (pywebview / Edge WebView2)                  |
 |                                                                                   |
-|  [Conversational Stream]  |  [Mission Control Workspace]  |  [Settings & Providers] |
+|   [Chat (Thistle)]  |  [Files]  |  [Tools]  |  [Memory]  |  [Settings & Themes]   |
 +-----------------------------------------------------------------------------------+
                                          |
-                            Dual-Channel js_api Bridge
+                             pywebview js_api Bridge
+                            (zeno/desktop_api.py)
                                          |
                                          v
 +-----------------------------------------------------------------------------------+
-|                              DUAL-AGENT ENGINE                                    |
+|                         ZENOTHISTLE & ZENOBUD ENGINE                              |
 |                                                                                   |
 |  +-------------------------------------+   +------------------------------------+ |
-|  |             ZENO BUILDER            |   |            ZENO OBSERVER           | |
-|  |           (Execution Core)          |   |          (Safety Sentinel)         | |
-|  | - File manipulation & scaffolding   |   | - 8-14 milestone roadmap planning  | |
-|  | - Subprocess & shell runner         |<--| - Real-time AST safety audit       | |
-|  | - Automated unit test execution     |   | - Destructive command interception | |
-|  | - Document synthesis & reports      |   | - Human approval queue manager     | |
+|  |       THISTLE / ZENOBUD CORE        |   |        ORCHID SAFETY ENGINE        | |
+|  |         (zeno/agent.py)             |   |          (zeno/safety/)            | |
+|  | - Multi-provider model routing      |   | - Observer milestone planning      | |
+|  | - ZenoBud sub-agent orchestration   |<--| - Command guard & AST audit        | |
+|  | - Tool router & zai-tools bridge    |   | - Path containment validator       | |
+|  | - Memory lobe synthesis             |   | - SQLite safety.db & approvals     | |
 |  +-------------------------------------+   +------------------------------------+ |
 +-----------------------------------------------------------------------------------+
                                          |
                                          v
 +-----------------------------------------------------------------------------------+
 |                        LOCAL TOOLING & SYSTEM RUNTIME                             |
-|  - Dev Tools: shell_run, run_tests, git_status, git_diff, git_commit, db_query    |
-|  - File Ops: read_file, write_file, append_file, list_directory, search_files     |
-|  - Local LLM: ollama_list, ollama_run                                             |
-|  - Telemetry: Hardware diagnostics, process list, network IO, display captures     |
-|  - Safety DB: SQLite safety.db, audit ledger, permissions manager                 |
+|  - Dev & Python: shell_run, run_tests, git_status/diff/commit, db_query, run_py   |
+|  - Files & Viewer: read/write/edit/search, PDF/DOCX/CSV/Code/Image/Archive view   |
+|  - Screen & Apps: display/window/browser-tab capture, clipboard, app_launch       |
+|  - Web & Docs: web_search, fetch_page, document generation, downloads             |
+|  - Engine: job supervisor (jobs.py), storage (storage.py), workspace rules        |
 +-----------------------------------------------------------------------------------+
 ```
 
 ---
 
-## 2. Core Capabilities
+## 2. Interface & Core Features
 
-### Dual-Agent Architecture
-- **Zeno Builder (Worker)**: Autonomous execution engine that invokes native tools, scaffolds codebases, writes complete production implementations without placeholders, executes test suites, and verifies results.
-- **Zeno Observer (Sentinel)**: Autonomous supervisory agent. Plans 8 to 14 granular engineering milestones, continuously audits actions against malicious patterns (e.g. destructive recursion, privilege escalation, credential scraping), blocks system corruption, and escalates risky operations to human review.
+### Navigation Views
+- **Chat (`src/pages/AssistantPage.tsx`)**:
+  - Conversational workspace with **Thistle**, featuring an animated startup welcome hero, persistent thread history (`assistant_chats.json`), and automatic context compaction.
+  - Inline `*` tool attachment menu, file uploads, and **Tools on/off** toggle.
+  - **Screen & Browser Tab Capture (`ScreenshotTargetModal.tsx`)**: Lists physical displays, application windows, and open browser tabs (detected by both window title and browser executable) for visual context in chat.
+- **Files (`src/pages/FilesPage.tsx`)**:
+  - Browse and manage files in your active workspace with lazy-loaded previews (`FileViewerModal.tsx`) supporting code, Markdown, PDF, DOCX, spreadsheets, images, media, and archives.
+- **Tools (`src/pages/ToolsPage.tsx`)**:
+  - Inspect available local tools across system, dev, file, web, screen, clipboard, memory, and `zai-tools` (`zai_bridge.py`).
+- **Memory (`src/pages/MemoryPage.tsx`)**:
+  - Persistent lobe-based memory (`zeno/memory_lobes/` & `zeno/memory.py`) that Thistle automatically synthesizes and updates in the background as you chat.
+- **Settings (`src/pages/SettingsPage.tsx`)**:
+  - **API Providers**: Configure keys for Gemini, Anthropic Claude, OpenRouter, OpenAI, and Groq.
+  - **Workspace Folder**: Set the active project directory where Thistle creates and edits files.
+  - **Four Themes**: Switch between **Dark**, **Light**, **Grey**, and **Abyss** (synced with the native Windows titlebar via `apply_windows_titlebar_theme`).
+  - **Enable ZenoThistle Lite**: Performance mode (`src/ui/lite.ts`) that disables UI animations and transitions, skips the splash delay, reduces background telemetry polling from 15s to 60s, and runs `gc.collect()` in Python to lower RAM usage.
+  - **Permissions**: Granular toggles (`zeno/permissions.py`) for file read/write, isolated Python execution, web search, process diagnostics, screen capture, clipboard, and app launching.
 
-### Mission Control Agent Workspace
-- **Telemetry HUD**: Live status indicators for Zeno Builder and Zeno Observer, progress percentage bar, active milestone tracker, and active workspace root indicator.
-- **Engineering Roadmap**: 8 to 14 phased milestones with real-time status badges (Completed, Executing, Queued).
-- **Execution Deck**: Active directive focus card, neural reasoning matrix ticker, working memory scratchpad, tool execution output feed, and visual screen verification cards.
-- **Triple-Tab Ops Center**:
-  - **Files**: Real-time workspace directory tree showing created and modified files.
-  - **Observer Ledger**: Real-time security audit stream displaying builder action evaluations, vetoes, and operator approvals.
-  - **Background Jobs**: Worker pool status displaying asynchronous CLI commands and test processes with one-click cancellation.
-
-### Filesystem Roaming and System Shielding
-- **User Space Roaming**: The agent has roaming permissions across the user directory (`C:\Users\<User>`), Desktop, Documents, Downloads, and custom project locations.
-- **Operating System Shield**: System roots (`C:\Windows`, `C:\Program Files`, `C:\Program Files (x86)`) are strictly forbidden and intercepted by `path_validator.py`.
-
-### Developer Tooling Suite
-- **shell_run**: Executes command-line processes with timeouts, stdout/stderr capture, and observer security scanning.
-- **git_status, git_diff, git_commit**: Complete repository version control without external dependencies.
-- **run_tests**: Automated test runner executing `pytest` or Python `unittest` suites and capturing tracebacks for self-healing.
-- **db_query**: Read-only SQL inspection against SQLite or PostgreSQL databases.
-- **ollama_list, ollama_run**: Local open-weights model integration.
-- **report_write**: Compiles markdown audit reports into dedicated project report directories.
-
-### Chat Retention and Context Compaction
-- **Conversation Persistence**: Chat sessions are saved locally to `chats.json`.
-- **Retention Lifecycle**: Chats remain active for 3 days and are flagged for cleanup after 4 days of inactivity.
-- **Context Compaction**: Automated summary compaction condenses long conversations into structured memory anchors, preserving token budget while keeping project context intact.
+### Safety & Sub-Agent Architecture
+- **ZenoBuds (Sub-Agents) & Observer (`zeno/agent.py`, `zeno/safety/observer.py`)**: Orchestrates multi-step tasks and sub-agent execution with scoped tool access and milestone planning.
+- **Orchid Safety Rules (`zeno/safety/rules.py`, `command_guard.py`, `path_validator.py`)**: Blocks destructive commands (e.g., `rm -rf`, `format`) and writes to protected OS directories (`C:\Windows`, `C:\Program Files`), while logging actions to `safety.db`.
 
 ---
 
 ## 3. System Requirements
 
-- Python 3.10 or newer (Python 3.11 or 3.12 recommended).
-- Node.js 18 or newer (with npm).
-- An API key for at least one supported provider:
-  - Google Gemini (API key from Google AI Studio)
-  - Anthropic Claude
-  - OpenRouter
-  - OpenAI
-  - Groq
-  - Ollama (Local, no API key required)
-- Platform Webview Runtime:
-  - Windows: Microsoft Edge WebView2 (installed by default on Windows 10/11).
-  - macOS: System WebKit (included with macOS).
-  - Linux: `WebKit2GTK` (`sudo apt install libwebkit2gtk-4.1-0`).
+- **Python**: 3.10+ (3.11 or 3.12 recommended)
+- **Node.js**: 18+ (with `npm`)
+- **API Key**: At least one supported provider (Google Gemini, Anthropic Claude, OpenRouter, OpenAI, Groq) or local Ollama
+- **Platform Webview Runtime**:
+  - **Windows**: Microsoft Edge WebView2 (pre-installed on Windows 10/11)
+  - **macOS**: System WebKit
+  - **Linux**: `WebKit2GTK` (`sudo apt install libwebkit2gtk-4.1-0`)
 
 ---
 
-## 4. Installation and Setup
+## 4. Installation & Running
 
-### Windows
+1. **Create and activate a Python virtual environment**:
+   ```cmd
+   python -m venv .venv
+   .venv\Scripts\activate
+   ```
+   *(On macOS/Linux: `python3 -m venv .venv && source .venv/bin/activate`)*
 
-1. Clone or download the repository:
-```cmd
-git clone https://github.com/your-username/zeno-ai-assistant.git
-cd zeno-ai-assistant
-```
+2. **Install Python and frontend dependencies, then build the UI**:
+   ```cmd
+   pip install -r requirements.txt
+   npm install --legacy-peer-deps
+   npm run build
+   ```
 
-2. Create and activate a Python virtual environment:
-```cmd
-python -m venv .venv
-.venv\Scripts\activate
-```
+3. **Configure environment variables (optional if using Settings UI)**:
+   ```cmd
+   copy .env.example .env
+   ```
 
-3. Install Python dependencies:
-```cmd
-pip install -r requirements.txt
-```
-
-4. Install frontend dependencies and compile web assets:
-```cmd
-npm install --legacy-peer-deps
-npm run build
-```
-
-5. Configure your API key:
-```cmd
-copy .env.example .env
-```
-Open `.env` in a text editor and add your key, or enter it directly in the app's Settings interface.
-
-6. Launch the desktop assistant:
-```cmd
-python main.py
-```
-
-### macOS
-
-1. Create and activate a Python virtual environment:
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-2. Install dependencies:
-```bash
-pip install -r requirements.txt
-npm install --legacy-peer-deps
-npm run build
-```
-
-3. Configure environment and launch:
-```bash
-cp .env.example .env
-python3 main.py
-```
-
-### Linux (Ubuntu/Debian)
-
-1. Install required system webview dependencies:
-```bash
-sudo apt update
-sudo apt install libwebkit2gtk-4.1-0
-```
-
-2. Create virtual environment, build, and run:
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-npm install --legacy-peer-deps
-npm run build
-cp .env.example .env
-python3 main.py
-```
+4. **Launch ZenoThistle**:
+   ```cmd
+   python main.py
+   ```
+   *(On Windows, you can also use `run_zeno.bat` or `run_zeno_debug.bat`.)*
 
 ---
 
-## 5. Desktop API Specification
+## 5. Verification & Checks
 
-The desktop frontend communicates with the Python core through `window.pywebview.api`. Key exposed endpoints include:
-
-| Method | Parameters | Description |
-| :--- | :--- | :--- |
-| `create_agent_plan` | `payload: {task, model, customApiKey}` | Generates an 8 to 14 milestone engineering roadmap via Zeno Observer. |
-| `run_agent_task` | `payload: {message, currentStep, planTitle, stepIndex, totalSteps}` | Dispatches active milestone directive to Zeno Builder with tool execution. |
-| `get_pending_approvals`| `None` | Lists operations awaiting operator review. |
-| `decide_approval` | `payload: {approval_id, approved}` | Grants or denies an audited sensitive operation. |
-| `get_recent_action_logs`| `payload: {limit}` | Retrieves chronological security audit records from `safety.db`. |
-| `list_active_jobs` | `None` | Lists running background CLI and test processes in the worker pool. |
-| `cancel_job` | `payload: {job_id}` | Terminates a background worker task. |
-| `chat` | `payload: {message, history, model, thinkingLevel, mode}` | Standard conversational chat turn with memory integration. |
-| `get_system_status` | `None` | Returns CPU utilization, memory, disk, and battery statistics. |
-| `capture_screen` | `target, tab_name` | Captures displays or specific windows. |
-| `run_python` | `code` | Executes Python code inside a sandboxed subprocess. |
-| `load_chats` | `None` | Retrieves stored chat threads and compaction state. |
-| `save_chats` | `payload: {chats}` | Persists conversation records. |
+- **Frontend typecheck & production build**:
+  ```cmd
+  npm run lint
+  npm run build
+  ```
+- **Python unit tests**:
+  ```cmd
+  python -m unittest test_safety_and_dev_tools.py
+  python -m unittest test_zeno.py
+  ```
 
 ---
 
-## 6. Testing and Quality Verification
+## 6. Project Layout
 
-Run the comprehensive test suites to verify system integrity:
-
-```cmd
-# Run safety and development tool validation tests
-python -m unittest test_safety_and_dev_tools.py
-
-# Run core assistant and memory tests
-python -m unittest test_zeno.py
-```
-
----
-
-## 7. Project Layout
-
-```
+```text
 zeno-ai-assistant/
-|-- .gitignore                  # Git ignore rules for secrets, builds, and user data
-|-- build_desktop.py            # PyInstaller standalone desktop packager
-|-- index.html                  # Frontend HTML shell
-|-- main.py                     # Primary desktop entry point
-|-- package.json                # Frontend dependencies and Vite configuration
-|-- requirements.txt            # Python dependencies
-|-- test_safety_and_dev_tools.py# Unit tests for safety, path validation, and tools
-|-- test_zeno.py                # Core unit tests for desktop API and memory
-|-- vite.config.ts              # Vite bundling configuration
-|-- src/                        # React / TypeScript interface
-|   |-- App.tsx                 # Mission Control UI, chat interface, and settings
-|   |-- index.css               # Core design system and utility styles
-|   `-- main.tsx                # React DOM mount point
-`-- zeno/                       # Python application package
-    |-- agent.py                # Autonomous agent loop and provider routing
-    |-- chat_manager.py         # Session persistence and retention management
-    |-- desktop_api.py          # pywebview bridge implementation
-    |-- memory.py               # Memory management and context compaction
-    |-- settings.py             # Global constants, folder rules, and model lists
-    |-- safety/                 # Dual-agent safety subsystems
-    |   |-- database.py         # SQLite safety.db action logs and approval tables
-    |   |-- observer.py         # Zeno Observer milestone planning and audit logic
-    |   |-- path_validator.py   # Path traversal and system folder containment
-    |   `-- worker.py           # Background CLI process worker pool
-    `-- tools/                  # Native system tool implementations
-        |-- dev_tools.py        # shell_run, git, test runner, db_query, reports
-        |-- system_tools.py     # Hardware metrics, processes, network stats
-        `-- file_tools.py       # Sandboxed filesystem operations
+|-- index.html                   # HTML shell, theme variables, and ZenoThistle splash
+|-- main.py                      # Root desktop launcher -> zeno.main:main()
+|-- package.json                 # Frontend scripts (lint, build, dev) and dependencies
+|-- requirements.txt             # Python dependencies
+|-- vite.config.ts               # Vite bundler configuration
+|-- build_desktop.py             # PyInstaller standalone desktop packager
+|-- test_safety_and_dev_tools.py # Safety, path validation, and dev tool tests
+|-- test_zeno.py                 # Core desktop API and memory tests
+|-- src/                         # React 19 + TypeScript + Tailwind v4 frontend
+|   |-- App.tsx                  # Root layout, bridge init, telemetry, tab routing
+|   |-- main.tsx                 # React mount, startup theme/lite restore, splash dismiss
+|   |-- index.css                # Design tokens, 4 themes, Lite mode, markdown styles
+|   |-- legacy-palette.css       # Tailwind v4 palette bridge
+|   |-- components/              # Sidebar, Header, ScreenshotTargetModal, FileViewerModal
+|   |-- pages/                   # AssistantPage, FilesPage, ToolsPage, MemoryPage, SettingsPage
+|   |-- services/api.ts          # Frontend API & pywebview bridge client
+|   |-- theme/tokens.ts          # Design token definitions
+|   |-- types/index.ts           # Shared TypeScript interfaces
+|   `-- ui/                      # theme.ts (4 themes) & lite.ts (ZenoThistle Lite)
+`-- zeno/                        # Python backend package
+    |-- main.py                  # pywebview window creation & Windows titlebar theming
+    |-- desktop_api.py           # ZenoDesktopApi js_api bridge
+    |-- agent.py                 # Agent loop & multi-provider routing
+    |-- memory.py                # Persistent memory engine & lobe synthesis
+    |-- permissions.py           # Permission state & enforcement
+    |-- settings.py              # Global constants, workspace paths, model lists
+    |-- engine/                  # jobs.py, storage.py, workspace.py
+    |-- safety/                  # observer.py, rules.py, command_guard.py, path_validator.py,
+    |                            # database.py, approvals.py, worker.py, worktree.py, notifications.py
+    `-- tools/                   # dev_tools, file_tools, file_viewer, screen_tools, system_tools,
+                                 # python_tools, web_tools, document_tools, memory_tools,
+                                 # clipboard_tools, app_tools, process_tools, download_tools,
+                                 # workspace_tools, router, zai_bridge
 ```
 
 ---
 
-## 8. License
+## 7. License
 
-This project is licensed under the MIT License. See LICENSE for details.
+This project is licensed under the MIT License. See `LICENSE` for details.

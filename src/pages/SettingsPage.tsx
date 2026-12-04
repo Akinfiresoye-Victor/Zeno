@@ -1,107 +1,39 @@
-import React, { useState, useEffect } from 'react';
-import {
-  Settings,
-  Key,
-  Folder,
-  Eye,
-  EyeOff,
-  Save,
-  Check,
-  Shield,
-  FileCode,
-  Terminal,
-  Globe,
-  Camera,
-  Clipboard,
-  ExternalLink,
-  Cpu,
-  Lock,
-} from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ApiKeySlot } from '../types';
 import { api } from '../services/api';
+import { setTheme as applyGlobalTheme, THEMES, useTheme, Theme } from '../ui/theme';
+import { setLiteMode, useLiteMode } from '../ui/lite';
+import { mascotBus } from '../mascot/bus';
+import './settings.css';
 
 interface SettingsPageProps {
   apiKeySlots: ApiKeySlot[];
-  onSaveApiKeySlots: (slots: ApiKeySlot[]) => void;
+  onSaveApiKeySlots: (slots: ApiKeySlot[]) => Promise<void>;
   workspaceDir: string;
-  onSaveWorkspaceDir: (dir: string) => void;
+  onSaveWorkspaceDir: (dir: string) => Promise<void>;
 }
 
 interface PermissionItem {
   id: string;
   title: string;
   description: string;
-  icon: React.ReactNode;
   defaultAllowed: boolean;
-  category: 'core' | 'system' | 'network';
 }
 
 const PERMISSION_DEFINITIONS: PermissionItem[] = [
-  {
-    id: 'file_read',
-    title: 'Read Project Files',
-    description: 'Inspect source code, configs, and assets strictly within project directories.',
-    icon: <FileCode size={15} className="text-blue-400" />,
-    defaultAllowed: true,
-    category: 'core',
-  },
-  {
-    id: 'file_write',
-    title: 'Write & Edit Project Files',
-    description: 'Create, edit, and delete files inside active project folders. Sandbox prevents writing to OS root.',
-    icon: <Folder size={15} className="text-emerald-400" />,
-    defaultAllowed: true,
-    category: 'core',
-  },
-  {
-    id: 'python_exec',
-    title: 'Isolated Python Execution',
-    description: 'Run scripts and pytest suites inside isolated project .venv environments.',
-    icon: <Terminal size={15} className="text-amber-400" />,
-    defaultAllowed: true,
-    category: 'core',
-  },
-  {
-    id: 'web_search',
-    title: 'Web & API Search',
-    description: 'Fetch package documentation, API references, and stack traces via DuckDuckGo.',
-    icon: <Globe size={15} className="text-indigo-400" />,
-    defaultAllowed: true,
-    category: 'network',
-  },
-  {
-    id: 'dev_tools',
-    title: 'Process & Diagnostic Telemetry',
-    description: 'Inspect terminal exit codes, process statuses, and system load for debugging.',
-    icon: <Cpu size={15} className="text-purple-400" />,
-    defaultAllowed: true,
-    category: 'system',
-  },
-  {
-    id: 'screen_capture',
-    title: 'Screen & Window Diagnostics',
-    description: 'Take screenshots of running web apps or desktop windows for visual QA inspection.',
-    icon: <Camera size={15} className="text-pink-400" />,
-    defaultAllowed: false,
-    category: 'system',
-  },
-  {
-    id: 'clipboard',
-    title: 'Clipboard Access',
-    description: 'Read copied snippets or write generated code directly to system clipboard.',
-    icon: <Clipboard size={15} className="text-cyan-400" />,
-    defaultAllowed: false,
-    category: 'system',
-  },
-  {
-    id: 'app_launch',
-    title: 'Launch External Applications',
-    description: 'Trigger external tools such as VS Code, browser previews, or Windows File Explorer.',
-    icon: <ExternalLink size={15} className="text-orange-400" />,
-    defaultAllowed: false,
-    category: 'system',
-  },
+  { id: 'file_read', title: 'Read project files', description: 'Inspect source code, configs and assets inside project folders only.', defaultAllowed: true },
+  { id: 'file_write', title: 'Write and edit project files', description: 'Create, edit and delete files inside active project folders. The sandbox blocks writes to the system root.', defaultAllowed: true },
+  { id: 'python_exec', title: 'Run Python in isolation', description: "Run scripts and pytest suites inside each project's .venv.", defaultAllowed: true },
+  { id: 'web_search', title: 'Search the web and APIs', description: 'Look up package docs, API references and stack traces through DuckDuckGo.', defaultAllowed: true },
+  { id: 'dev_tools', title: 'Process diagnostics', description: 'Inspect exit codes, process status and system load while debugging.', defaultAllowed: true },
+  { id: 'screen_capture', title: 'Capture the screen', description: 'Take screenshots of running web apps or windows to check them visually.', defaultAllowed: false },
+  { id: 'clipboard', title: 'Use the clipboard', description: 'Read copied snippets or write generated code to the clipboard.', defaultAllowed: false },
+  { id: 'app_launch', title: 'Open other applications', description: 'Open tools such as VS Code, a browser preview or File Explorer.', defaultAllowed: false },
 ];
+
+const PROVIDERS = ['Gemini', 'Anthropic Claude', 'OpenRouter', 'OpenAI', 'Groq'] as const;
+
+type Toast = { message: string; isError: boolean } | null;
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   apiKeySlots,
@@ -112,36 +44,50 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [slots, setSlots] = useState<ApiKeySlot[]>(apiKeySlots);
   const [workspace, setWorkspace] = useState(workspaceDir);
   const [showKeys, setShowKeys] = useState<Record<string, boolean>>({});
-  const [toast, setToast] = useState('');
-  const [permissions, setPermissions] = useState<Record<string, boolean>>({
-    file_read: true,
-    file_write: true,
-    python_exec: true,
-    web_search: true,
-    screen_capture: false,
-    clipboard: false,
-    app_launch: false,
-    dev_tools: true,
-  });
+  const [toast, setToast] = useState<Toast>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [permissionsLoaded, setPermissionsLoaded] = useState(false);
+  const [pendingPermission, setPendingPermission] = useState<string | null>(null);
+  const theme = useTheme();
+  const liteMode = useLiteMode();
+  const [permissions, setPermissions] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries(PERMISSION_DEFINITIONS.map((p) => [p.id, p.defaultAllowed]))
+  );
+
+  useEffect(() => {
+    setSlots(apiKeySlots);
+  }, [apiKeySlots]);
+
+  useEffect(() => {
+    setWorkspace(workspaceDir);
+  }, [workspaceDir]);
 
   useEffect(() => {
     let mounted = true;
-    api.settings.getPermissions().then((perms) => {
-      if (mounted && perms) {
-        setPermissions((prev) => ({ ...prev, ...perms }));
-      }
-    });
+    api.settings
+      .getPermissions()
+      .then((perms) => {
+        if (!mounted) return;
+        if (perms) setPermissions((prev) => ({ ...prev, ...perms }));
+        setPermissionsLoaded(true);
+      })
+      .catch((err) => {
+        if (mounted) setToast({ message: `Could not load saved permissions: ${err.message}. Reopen Settings to try again.`, isError: true });
+      });
     return () => {
       mounted = false;
     };
   }, []);
 
-  const handleKeyChange = (id: string, newKey: string) => {
-    setSlots((prev) => prev.map((s) => (s.id === id ? { ...s, key: newKey } : s)));
-  };
+  // Success messages clear themselves. Errors stay until dismissed.
+  useEffect(() => {
+    if (!toast || toast.isError) return;
+    const timer = window.setTimeout(() => setToast(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
-  const handleProviderChange = (id: string, newProvider: any) => {
-    setSlots((prev) => prev.map((s) => (s.id === id ? { ...s, provider: newProvider } : s)));
+  const updateSlot = (id: string, patch: Partial<ApiKeySlot>) => {
+    setSlots((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
   };
 
   const toggleShowKey = (id: string) => {
@@ -149,204 +95,227 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   };
 
   const handleTogglePermission = async (id: string) => {
-    const nextVal = !permissions[id];
-    const updated = { ...permissions, [id]: nextVal };
+    const previous = permissions;
+    const updated = { ...permissions, [id]: !permissions[id] };
     setPermissions(updated);
-    await api.settings.savePermissions(updated);
+    setPendingPermission(id);
+    try {
+      await api.settings.savePermissions(updated);
+      setToast(null);
+    } catch (err: any) {
+      setPermissions(previous);
+      setToast({ message: `Could not save that permission: ${err.message}`, isError: true });
+    } finally {
+      setPendingPermission(null);
+    }
   };
 
   const handleSave = async () => {
-    onSaveApiKeySlots(slots);
-    onSaveWorkspaceDir(workspace);
-    await api.settings.savePermissions(permissions);
-    setToast('Settings and permissions saved successfully!');
-    setTimeout(() => setToast(''), 3000);
+    if (isSaving || pendingPermission) return;
+    setIsSaving(true);
+    try {
+      await onSaveApiKeySlots(slots);
+      await onSaveWorkspaceDir(workspace);
+      // Never overwrite saved permissions with defaults if they failed to load.
+      if (permissionsLoaded) await api.settings.savePermissions(permissions);
+      setToast({ message: 'Settings saved.', isError: false });
+    } catch (err: any) {
+      setToast({ message: `Could not save settings: ${err.message}`, isError: true });
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  const providers = ['Gemini', 'Anthropic Claude', 'OpenRouter', 'OpenAI', 'Groq'] as const;
+  // Ctrl+S / Cmd+S. The ref keeps the listener on the latest state and props.
+  const saveRef = useRef(handleSave);
+  saveRef.current = handleSave;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        saveRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const chooseTheme = (next: Theme) => {
+    applyGlobalTheme(next);
+    mascotBus.emit({ type: 'theme_changed', theme: next });
+  };
 
   return (
-    <div className="flex-1 overflow-y-auto p-6 bg-[#0B0D13]">
-      <div className="max-w-2xl mx-auto space-y-6">
-        {/* Header */}
-        <div className="flex items-center justify-between pb-4 border-b border-[#1F2637]">
+    <div className="set">
+      <div className="set-inner">
+        <header className="set-header">
           <div>
-            <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
-              <Settings size={16} className="text-indigo-400" />
-              <span>Settings & Configuration</span>
-            </h2>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              Manage multi-provider API keys, workspace directories, and agent system permissions.
-            </p>
+            <h1 className="set-title">Settings</h1>
+            <p className="set-subtitle">Configure API providers, workspace directory, permissions, and appearance.</p>
           </div>
-          <button
-            onClick={handleSave}
-            className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium flex items-center gap-1.5 transition shadow-xs"
-          >
-            <Save size={13} />
-            <span>Save All</span>
+          <button type="button" className="set-btn set-btn-primary" onClick={handleSave} disabled={isSaving || !!pendingPermission}>
+            {isSaving ? 'Saving...' : 'Save changes'}
           </button>
-        </div>
+        </header>
 
-        {toast && (
-          <div className="p-3 bg-emerald-950/30 border border-emerald-500/30 rounded-xl text-xs text-emerald-300 flex items-center gap-2 animate-in fade-in duration-200">
-            <Check size={14} className="text-emerald-400" />
-            <span>{toast}</span>
-          </div>
-        )}
-
-        {/* System & Agent Permissions */}
-        <div className="p-5 rounded-2xl bg-[#121520] border border-[#1F2637] space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-              <Lock size={14} className="text-indigo-400" />
-              <span>Agent System Permissions</span>
-            </div>
-            <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
-              Orchid Kernel Enforced
-            </span>
-          </div>
-          <p className="text-[11px] text-slate-500 leading-relaxed">
-            Select the exact capabilities and system permissions granted to Zeno agent runs. Changes take effect immediately.
-          </p>
-
-          <div className="grid grid-cols-1 gap-2.5 mt-3">
-            {PERMISSION_DEFINITIONS.map((perm) => {
-              const isEnabled = permissions[perm.id] ?? perm.defaultAllowed;
-              return (
-                <div
-                  key={perm.id}
-                  onClick={() => handleTogglePermission(perm.id)}
-                  className={`p-3 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
-                    isEnabled
-                      ? 'bg-[#151a28] border-indigo-500/40 hover:border-indigo-500/60'
-                      : 'bg-[#0F121B] border-[#1F2637] hover:border-[#2B354C] opacity-75'
-                  }`}
-                >
-                  <div className="flex items-start gap-3">
-                    <div className="p-2 rounded-lg bg-[#181D2B] border border-[#232B3E] shrink-0 mt-0.5">
-                      {perm.icon}
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-medium text-slate-200">{perm.title}</span>
-                        <span
-                          className={`text-[9px] px-1.5 py-0.2 rounded font-mono ${
-                            isEnabled
-                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                              : 'bg-slate-800 text-slate-400 border border-slate-700'
-                          }`}
+        <div className="set-grid">
+          <div className="set-col">
+            <section className="set-card" aria-labelledby="set-keys">
+              <h2 id="set-keys">Providers</h2>
+              <p className="set-help">Models become available for each provider that has a key.</p>
+              <ul className="set-list">
+                {slots.map((slot, idx) => {
+                  const hasKey = slot.key.trim().length > 0;
+                  return (
+                    <li key={slot.id} className="set-row set-provider">
+                      <div className="set-provider-head">
+                        <select
+                          className="set-select"
+                          aria-label={`Provider for key ${idx + 1}`}
+                          value={slot.provider}
+                          onChange={(e) => updateSlot(slot.id, { provider: e.target.value as ApiKeySlot['provider'] })}
                         >
-                          {isEnabled ? 'GRANTED' : 'REVOKED'}
+                          {PROVIDERS.map((p) => (
+                            <option key={p} value={p}>{p}</option>
+                          ))}
+                        </select>
+                        <span className="set-status">
+                          <span className={`set-dot${hasKey ? ' is-set' : ''}`} />
+                          {hasKey ? 'Key added' : 'Needs a key'}
                         </span>
                       </div>
-                      <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
-                        {perm.description}
-                      </p>
-                    </div>
-                  </div>
+                      <div className="set-field">
+                        <input
+                          type={showKeys[slot.id] ? 'text' : 'password'}
+                          className="set-input"
+                          aria-label={`${slot.provider} API key`}
+                          placeholder={`Paste your ${slot.provider} key`}
+                          autoComplete="off"
+                          spellCheck={false}
+                          value={slot.key}
+                          onChange={(e) => updateSlot(slot.id, { key: e.target.value })}
+                        />
+                        <button type="button" className="set-btn set-btn-ghost" onClick={() => toggleShowKey(slot.id)}>
+                          {showKeys[slot.id] ? 'Hide' : 'Show'}
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
 
-                  <div className="shrink-0">
-                    <div
-                      className={`w-9 h-5 rounded-full p-0.5 transition-colors duration-200 ease-in-out ${
-                        isEnabled ? 'bg-indigo-600' : 'bg-slate-700'
-                      }`}
-                    >
-                      <div
-                        className={`w-4 h-4 rounded-full bg-white transition-transform duration-200 ease-in-out ${
-                          isEnabled ? 'translate-x-4' : 'translate-x-0'
-                        }`}
-                      />
-                    </div>
-                  </div>
+            <section className="set-card" aria-labelledby="set-workspace">
+              <h2 id="set-workspace">Workspace folder</h2>
+              <p className="set-help">Thistle creates and edits project files inside this folder.</p>
+              <div className="set-field">
+                <input
+                  type="text"
+                  className="set-input"
+                  aria-labelledby="set-workspace"
+                  spellCheck={false}
+                  value={workspace}
+                  onChange={(e) => setWorkspace(e.target.value)}
+                />
+              </div>
+            </section>
+
+            <section data-mascot-floor="true" className="set-card" aria-labelledby="set-look">
+              <div className="set-look-row">
+                <div>
+                  <h2 id="set-look">Appearance</h2>
+                  <p className="set-help">Choose between Dark, Light, Grey, and Abyss across the interface.</p>
                 </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* API Key Slots */}
-        <div className="p-5 rounded-2xl bg-[#121520] border border-[#1F2637] space-y-4">
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-            <Key size={14} className="text-indigo-400" />
-            <span>API Key Slots (Flexible Multi-Provider)</span>
-          </div>
-          <p className="text-[11px] text-slate-500 leading-relaxed">
-            Configure up to 3 API keys. Models will be dynamically enabled based on valid keys.
-          </p>
-
-          <div className="space-y-3 mt-3">
-            {slots.map((slot, idx) => (
-              <div
-                key={slot.id}
-                className="p-3.5 rounded-xl bg-[#0F121B] border border-[#1F2637] space-y-2"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-slate-300">Key Slot {idx + 1}</span>
-                  <select
-                    value={slot.provider}
-                    onChange={(e) => handleProviderChange(slot.id, e.target.value)}
-                    className="bg-[#181D2B] border border-[#2B354C] rounded px-2 py-1 text-xs text-slate-200 outline-none cursor-pointer"
-                  >
-                    {providers.map((p) => (
-                      <option key={p} value={p}>
-                        {p}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="flex items-center gap-2 bg-[#151926] border border-[#232B3E] rounded-lg px-2.5 py-1.5 focus-within:border-indigo-500">
-                  <input
-                    type={showKeys[slot.id] ? 'text' : 'password'}
-                    value={slot.key}
-                    onChange={(e) => handleKeyChange(slot.id, e.target.value)}
-                    placeholder={`Enter ${slot.provider} API key...`}
-                    className="flex-1 bg-transparent text-xs text-slate-200 outline-none font-mono placeholder-slate-600"
-                  />
-                  <button
-                    onClick={() => toggleShowKey(slot.id)}
-                    className="text-slate-500 hover:text-slate-300"
-                    title={showKeys[slot.id] ? 'Hide Key' : 'Show Key'}
-                  >
-                    {showKeys[slot.id] ? <EyeOff size={13} /> : <Eye size={13} />}
-                  </button>
+                <div className="set-segmented" role="group" aria-labelledby="set-look">
+                  {THEMES.map((t) => (
+                    <button key={t.id} type="button" aria-pressed={theme === t.id} onClick={() => chooseTheme(t.id)}>
+                      {t.label}
+                    </button>
+                  ))}
                 </div>
               </div>
-            ))}
+              <ul className="set-list" style={{ marginTop: 16 }}>
+                <li className="set-row">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={liteMode}
+                    className="set-perm"
+                    onClick={() => {
+                      const next = !liteMode;
+                      setLiteMode(next);
+                      mascotBus.emit({ type: 'lite_toggled', enabled: next });
+                    }}
+                  >
+                    <span>
+                      <span className="set-perm-title">Enable ZenoThistle Lite</span>
+                      <span className="set-help">
+                        Cuts animations and transitions, reduces background polling, and frees memory so ZenoThistle runs lighter with less RAM.
+                      </span>
+                    </span>
+                    <span className="set-perm-state">
+                      {liteMode ? 'On' : 'Off'}
+                      <span className={`set-switch${liteMode ? ' is-on' : ''}`} aria-hidden="true">
+                        <span />
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              </ul>
+              <div className="set-safety-note" aria-labelledby="set-safety">
+                <h3 id="set-safety">Orchid safety checks</h3>
+                <p className="set-help">
+                  Destructive commands such as <code>rm -rf</code> and <code>format</code>, and writes to system folders such
+                  as <code>C:\Windows</code>, are blocked automatically.
+                </p>
+              </div>
+            </section>
           </div>
-        </div>
 
-        {/* Workspace Directory */}
-        <div className="p-5 rounded-2xl bg-[#121520] border border-[#1F2637] space-y-3">
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-            <Folder size={14} className="text-indigo-400" />
-            <span>Workspace Root Directory (Rule B)</span>
+          <div className="set-col">
+            <section className="set-card" aria-labelledby="set-perms">
+              <h2 id="set-perms">Permissions</h2>
+              <p className="set-help">What Thistle tools are allowed to do. Changes apply immediately.</p>
+              <ul className="set-list">
+                {PERMISSION_DEFINITIONS.map((perm) => {
+                  const on = permissions[perm.id] ?? perm.defaultAllowed;
+                  return (
+                    <li key={perm.id} className="set-row">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={on}
+                        className="set-perm"
+                        disabled={!permissionsLoaded || !!pendingPermission || isSaving}
+                        onClick={() => handleTogglePermission(perm.id)}
+                      >
+                        <span>
+                          <span className="set-perm-title">{perm.title}</span>
+                          <span className="set-help">{perm.description}</span>
+                        </span>
+                        <span className="set-perm-state">
+                          {!permissionsLoaded ? 'Unknown' : on ? 'Allowed' : 'Off'}
+                          <span className={`set-switch${permissionsLoaded && on ? ' is-on' : ''}`} aria-hidden="true">
+                            <span />
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
           </div>
-          <p className="text-[11px] text-slate-500 leading-relaxed">
-            All agent project folders will be created inside this workspace directory. Zero files are written outside.
-          </p>
-          <div className="flex items-center gap-2 bg-[#0F121B] border border-[#1F2637] rounded-lg px-3 py-2">
-            <input
-              type="text"
-              value={workspace}
-              onChange={(e) => setWorkspace(e.target.value)}
-              className="flex-1 bg-transparent text-xs font-mono text-slate-200 outline-none"
-            />
-          </div>
-        </div>
-
-        {/* Security Sandbox Info */}
-        <div className="p-5 rounded-2xl bg-[#121520] border border-[#1F2637] space-y-2">
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-            <Shield size={14} className="text-emerald-400" />
-            <span>Orchid Security Policies</span>
-          </div>
-          <p className="text-[11px] text-slate-400 leading-relaxed">
-            Zeno enforces strict sandboxing: destructive wipe commands (`rm -rf`, `format`) and system directory writes (`C:\Windows`) are automatically blocked. Package installations and tests are confined to dedicated project `.venv` environments.
-          </p>
         </div>
       </div>
+
+      {toast && (
+        <div className={`set-toast${toast.isError ? ' is-error' : ''}`} role={toast.isError ? 'alert' : 'status'}>
+          <span>{toast.message}</span>
+          <button type="button" className="set-btn set-btn-ghost" onClick={() => setToast(null)}>Dismiss</button>
+        </div>
+      )}
     </div>
   );
 };

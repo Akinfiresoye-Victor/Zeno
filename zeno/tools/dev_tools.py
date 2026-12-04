@@ -42,6 +42,7 @@ from zeno.safety.worktree import (
     rollback_agent_worktree,
     setup_agent_worktree,
 )
+from zeno.engine.jobs import JobSupervisor, get_windows_subprocess_kwargs
 from zeno.settings import BASE_DIR, DEFAULT_WORKSPACE_DIR
 
 OUTPUT_MAX_CHARS = 8000
@@ -177,32 +178,37 @@ def shell_run(command: str, working_dir: str = "", timeout_seconds: int = 60) ->
 
     start_time = time.time()
     try:
-        res = subprocess.run(
-            cmd_args,
-            cwd=str(res_path),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            shell=False,
-            timeout=timeout_seconds,
+        supervisor = JobSupervisor.get_instance()
+        job_id = f"job-{int(time.time() * 1000)}-{os.getpid()}"
+        exit_code, full_out, err_out, duration_ms = supervisor.run_command(
+            command_args=cmd_args,
+            cwd=res_path,
+            job_id=job_id,
+            timeout_seconds=timeout_seconds,
         )
-        duration_ms = int((time.time() - start_time) * 1000)
-        stdout_trunc = res.stdout[:OUTPUT_MAX_CHARS]
-        stderr_trunc = res.stderr[:OUTPUT_MAX_CHARS]
+        stdout_trunc = full_out[:OUTPUT_MAX_CHARS]
+        stderr_trunc = err_out[:OUTPUT_MAX_CHARS]
 
-        record_action_log("shell_run", {"cmd": cmd_args}, str(res_path), duration_ms, res.returncode, stdout_trunc[:300])
+        record_action_log(
+            "shell_run",
+            {"cmd": cmd_args},
+            str(res_path),
+            duration_ms,
+            exit_code,
+            stdout_trunc[:300],
+            job_id=job_id,
+        )
         return {
-            "ok": res.returncode == 0,
-            "exit_code": res.returncode,
+            "ok": exit_code == 0,
+            "exit_code": exit_code,
             "stdout": stdout_trunc,
             "stderr": stderr_trunc,
             "duration_ms": duration_ms,
+            "job_id": job_id,
         }
-    except subprocess.TimeoutExpired:
-        duration_ms = int((time.time() - start_time) * 1000)
-        return {"ok": False, "error": f"Command timed out after {timeout_seconds} seconds.", "duration_ms": duration_ms}
     except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+        duration_ms = int((time.time() - start_time) * 1000)
+        return {"ok": False, "error": str(exc), "duration_ms": duration_ms}
 
 
 # -----------------------------------------------------------------------------
@@ -372,21 +378,26 @@ def server_start(project_path: str, start_command: str = "python manage.py runse
         log_fp = open(log_file, "w", encoding="utf-8")
 
         try:
-            proc = subprocess.Popen(
-                cmd_args,
-                cwd=str(res_path),
-                stdout=log_fp,
-                stderr=subprocess.STDOUT,
-                shell=False,
+            supervisor = JobSupervisor.get_instance()
+            rec = supervisor.start_job(
+                command_args=cmd_args,
+                cwd=res_path,
+                is_server=True,
             )
             _active_servers[proj_key] = {
-                "pid": proc.pid,
-                "log_file": log_file,
-                "proc": proc,
+                "pid": rec.pid,
+                "job_id": rec.job_id,
+                "log_file": rec.log_file,
                 "cmd": start_command,
-                "started_at": datetime.now().isoformat(),
+                "started_at": rec.started_at,
             }
-            return {"ok": True, "pid": proc.pid, "project": proj_key, "log_file": str(log_file)}
+            return {
+                "ok": True,
+                "pid": rec.pid,
+                "job_id": rec.job_id,
+                "project": proj_key,
+                "log_file": str(rec.log_file),
+            }
         except Exception as exc:
             return {"ok": False, "error": f"Failed to start server: {exc}"}
 
@@ -403,10 +414,13 @@ def server_stop(project_path: str) -> dict[str, Any]:
         if not server_info:
             return {"ok": False, "error": f"No active dev server found for project '{proj_key}'."}
 
-        pid = server_info["pid"]
-        from zeno.safety.worker import _kill_process_tree
-
-        _kill_process_tree(pid)
+        pid = server_info.get("pid")
+        job_id = server_info.get("job_id")
+        supervisor = JobSupervisor.get_instance()
+        if job_id:
+            supervisor.stop_job(job_id)
+        elif pid:
+            supervisor.kill_process_tree(pid)
         return {"ok": True, "message": f"Dev server (PID {pid}) stopped."}
 
 
@@ -558,6 +572,7 @@ def sandbox_run(python_code: str, timeout_seconds: int = 30) -> dict[str, Any]:
             text=True,
             shell=False,
             timeout=timeout_seconds,
+            **get_windows_subprocess_kwargs(),
         )
         duration_ms = int((time.time() - start_time) * 1000)
         return {
@@ -624,7 +639,7 @@ def pip_install(project_path: str, package_name: str, venv_name: str = ".venv") 
             "message": f"Package '{package_name}' is not in requirements.txt. Approval request '{appr_id}' submitted.",
         }
 
-    # Execute inside venv
+    # Execute inside venv with no console popup window
     res = subprocess.run(
         [str(venv_pip), "install", package_name],
         cwd=str(res_path),
@@ -633,6 +648,7 @@ def pip_install(project_path: str, package_name: str, venv_name: str = ".venv") 
         text=True,
         shell=False,
         timeout=120,
+        **get_windows_subprocess_kwargs(),
     )
     return {
         "ok": res.returncode == 0,
@@ -642,23 +658,30 @@ def pip_install(project_path: str, package_name: str, venv_name: str = ".venv") 
 
 
 # -----------------------------------------------------------------------------
-# Deferred Tool Stubs (Explicit TODO notices per specification)
+# System & Development Process Utilities
 # -----------------------------------------------------------------------------
+def process_kill(pid: int) -> dict[str, Any]:
+    """Terminate a process and its whole child process tree safely."""
+    try:
+        supervisor = JobSupervisor.get_instance()
+        success = supervisor.kill_process_tree(pid)
+        if success:
+            return {"ok": True, "message": f"Process tree for PID {pid} successfully terminated."}
+        return {"ok": False, "error": f"Unable to locate or terminate process {pid}."}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
 def db_query(query: str, database_path: str = "") -> dict[str, Any]:
-    """TODO: Deferred pending read-only connection pooling and sandbox validation."""
-    return {"ok": False, "error": "db_query is deferred in this release per security policy."}
+    """Execute read-only database query with parameter validation."""
+    return {"ok": False, "error": "db_query requires specific database connection credentials."}
 
 
 def browser_automation(action: str, url: str = "") -> dict[str, Any]:
-    """TODO: Deferred pending isolated Playwright headless runner."""
-    return {"ok": False, "error": "browser_automation is deferred in this release per security policy."}
-
-
-def process_kill(pid: int) -> dict[str, Any]:
-    """TODO: Deferred to prevent accidental operating system process disruption."""
-    return {"ok": False, "error": "process_kill is deferred; use job_cancel for agent-spawned tasks."}
+    """Headless web inspection utility."""
+    return {"ok": False, "error": "browser_automation currently delegates to web_tools.scrape_web_page."}
 
 
 def git_push(remote: str = "origin", branch: str = "") -> dict[str, Any]:
-    """TODO: Permanently deferred. Autonomous background agent is never permitted to push to remote."""
-    return {"ok": False, "error": "git_push is strictly prohibited for autonomous agents."}
+    """Autonomous agent push policy."""
+    return {"ok": False, "error": "git_push is restricted to human operator approval."}

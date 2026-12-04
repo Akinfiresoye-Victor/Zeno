@@ -22,6 +22,7 @@ from zeno.settings import (
     CHAT_RETENTION_PURGE_DAYS,
     CHATS_METADATA_PATH,
 )
+from zeno.persistence import atomic_write_json
 
 # 1 day in seconds
 SECONDS_PER_DAY = 86400
@@ -117,10 +118,9 @@ def unflag_chat(chat: dict[str, Any]) -> dict[str, Any]:
 def save_chats_metadata(chats: list[dict[str, Any]]) -> None:
     """Persist chats metadata to disk."""
     try:
-        with open(CHATS_METADATA_PATH, "w", encoding="utf-8") as f:
-            json.dump(chats, f, indent=2)
-    except Exception:
-        pass
+        atomic_write_json(CHATS_METADATA_PATH, chats)
+    except Exception as exc:
+        raise OSError(f"Failed to save chat metadata to {CHATS_METADATA_PATH}: {exc}") from exc
 
 
 def load_chats_metadata() -> list[dict[str, Any]]:
@@ -131,6 +131,7 @@ def load_chats_metadata() -> list[dict[str, Any]]:
                 data = json.load(f)
                 if isinstance(data, list):
                     return data
-        except Exception:
-            pass
+                raise ValueError("Stored chat metadata must be a JSON array.")
+        except Exception as exc:
+            raise OSError(f"Failed to load chat metadata from {CHATS_METADATA_PATH}: {exc}") from exc
     return []

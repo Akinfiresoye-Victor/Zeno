@@ -1,37 +1,52 @@
-import React, { useState, useEffect } from 'react';
-import { marked } from 'marked';
-import {
-  X,
-  FileCode,
-  FolderOpen,
-  Copy,
-  Check,
-  ExternalLink,
-  AlertTriangle,
-  Loader,
-} from 'lucide-react';
+import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { api } from '../../services/api';
+
+// Lazy-load each viewer engine ONLY when a file of that format is opened.
+const ImageViewer = React.lazy(() => import('./viewers/ImageViewer'));
+const CodeEditorViewer = React.lazy(() => import('./viewers/CodeEditorViewer'));
+const MarkdownViewer = React.lazy(() => import('./viewers/MarkdownViewer'));
+const SpreadsheetViewer = React.lazy(() => import('./viewers/SpreadsheetViewer'));
+const PdfViewer = React.lazy(() => import('./viewers/PdfViewer'));
+const DocxViewer = React.lazy(() => import('./viewers/DocxViewer'));
+const MediaViewer = React.lazy(() => import('./viewers/MediaViewer'));
+const ArchiveViewer = React.lazy(() => import('./viewers/ArchiveViewer'));
 
 interface FileViewerModalProps {
   filePath: string;
   onClose: () => void;
+  onFileSaved?: () => void;
 }
 
-export const FileViewerModal: React.FC<FileViewerModalProps> = ({ filePath, onClose }) => {
-  const [fileData, setFileData] = useState<{
-    ok?: boolean;
-    name?: string;
-    text?: string;
-    base64?: string;
-    mime_type?: string;
-    is_directory?: boolean;
-    is_unsupported?: boolean;
-    message?: string;
-    error?: string;
-  } | null>(null);
+const css = `
+.fv { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(0,0,0,.76); color: var(--text); font: 400 14px/21px 'Hanken Grotesk Variable', 'Hanken Grotesk', 'Segoe UI', sans-serif; }
+.fv-sheet { display: flex; flex-direction: column; width: 100%; max-width: 520px; max-height: 100%; overflow: hidden; background: #000; border: 1px solid var(--line-strong); border-radius: 14px; outline: none; }
+.fv-sheet.is-wide { max-width: 1040px; height: 88vh; }
+[data-theme='light'] .fv-sheet { background: #fff; }
+.fv-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.fv-head > div:first-child { min-width: 0; }
+.fv h2 { margin: 0; font: 700 20px/26px 'Bricolage Grotesque Variable', 'Bricolage Grotesque', 'Segoe UI', sans-serif; font-variation-settings: 'wdth' 82; overflow-wrap: anywhere; }
+.fv-path { margin-top: 2px; overflow: hidden; color: var(--text-2); font: 400 12px/16px 'JetBrains Mono', Consolas, monospace; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.fv-message { padding: 24px; overflow-y: auto; }
+.fv-message p { margin: 8px 0 12px; color: var(--text-2); }
+.fv-actions { display: flex; flex-shrink: 0; justify-content: flex-end; gap: 8px; }
+.fv-message .fv-actions { margin-top: 24px; }
+.fv-btn { height: 34px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--line-strong); background: transparent; color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
+.fv-btn:hover { background: var(--surface-2); }
+.fv-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.fv-body { flex: 1; display: flex; flex-direction: column; overflow: hidden; padding: 16px 20px; user-select: text; }
+.fv .markdown-content { font-size: 15px; line-height: 24px; color: var(--text); }
+.fv .markdown-content pre { padding: 12px; overflow-x: auto; background: var(--surface-1); border: 1px solid var(--line); border-radius: 6px; }
+.fv .markdown-content a { color: inherit; text-decoration: underline; }
+.fv .markdown-content th, .fv .markdown-content td { padding: 4px 12px 4px 0; border-bottom: 1px solid var(--line); text-align: left; }
+`;
+
+export const FileViewerModal: React.FC<FileViewerModalProps> = ({ filePath, onClose, onFileSaved }) => {
+  const [fileData, setFileData] = useState<Awaited<ReturnType<typeof api.files.readFileBase64>> | null>(null);
   const [copied, setCopied] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState('');
+  const sheetRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -40,38 +55,21 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({ filePath, onCl
       setLoadError(null);
       try {
         const res = await api.files.readFileBase64(filePath);
-        if (isMounted) {
-          if (res && (res.ok !== false)) {
-            // Normalize: ensure we have at least name
-            if (!res.name) {
-              res.name = filePath.split(/[/\\]/).pop() || 'file';
-            }
-            setFileData(res);
-          } else if (res && res.error) {
-            setLoadError(res.error);
-            setFileData({
-              ok: false,
-              name: filePath.split(/[/\\]/).pop() || 'file',
-              error: res.error,
-            });
-          } else {
-            setLoadError('Failed to read file preview — bridge returned empty result.');
-            setFileData({
-              ok: false,
-              name: filePath.split(/[/\\]/).pop() || 'file',
-              error: 'Failed to read file preview.',
-            });
-          }
-        }
-      } catch (err: any) {
-        if (isMounted) {
-          const msg = err?.message || 'Unknown error loading file.';
-          setLoadError(msg);
+        if (!isMounted) return;
+        if (res && res.ok !== false) {
+          setFileData(res);
+        } else {
+          const errMsg = res?.error || 'Failed to read file preview.';
+          setLoadError(errMsg);
           setFileData({
             ok: false,
             name: filePath.split(/[/\\]/).pop() || 'file',
-            error: msg,
+            error: errMsg,
           });
+        }
+      } catch (err: any) {
+        if (isMounted) {
+          setLoadError(err?.message || 'Unknown error loading file.');
         }
       } finally {
         if (isMounted) setIsLoading(false);
@@ -83,11 +81,23 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({ filePath, onCl
     };
   }, [filePath]);
 
-  const handleCopy = () => {
-    if (fileData?.text) {
-      navigator.clipboard.writeText(fileData.text);
+  useEffect(() => {
+    sheetRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const handleCopy = async () => {
+    if (!fileData?.text) return;
+    try {
+      await navigator.clipboard.writeText(fileData.text);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setActionError('Could not copy to the clipboard.');
     }
   };
 
@@ -95,185 +105,178 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({ filePath, onCl
     try {
       await api.files.revealInExplorer(filePath);
     } catch {
-      // Silently fail if bridge not available
+      setActionError('Could not open Explorer.');
     }
   };
 
-  // Handle ESC key to close
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [onClose]);
+  const handleSaveText = async (newText: string) => {
+    const res = await api.files.saveFile(fileData?.path || filePath, newText);
+    if (!res.ok) {
+      throw new Error(res.error || 'Could not save file.');
+    }
+    onFileSaved?.();
+  };
 
-  const fileName = fileData?.name || filePath.split(/[/\\]/).pop() || 'file';
-  const isImage =
-    fileData?.mime_type?.startsWith('image/') ||
-    /\.(png|jpg|jpeg|gif|webp|svg|bmp|ico)$/i.test(filePath);
-  const isMarkdown = filePath.endsWith('.md');
+  const fileName = fileData?.name || filePath.split(/[/\\]/).pop() || 'File';
+  const kind = fileData?.viewer_kind;
   const isDirectory = fileData?.is_directory || false;
-  const hasContent = !!(fileData?.text || (isImage && fileData?.base64));
-  const isUnsupported = fileData?.is_unsupported || (!hasContent && !isLoading && !isDirectory);
+  const isUnsupported = fileData?.is_unsupported || kind === 'unsupported';
+  const isPreview = !isLoading && !loadError && !isDirectory && !isUnsupported && !!kind;
+
+  const title = isLoading
+    ? 'Booting viewer...'
+    : isPreview
+    ? fileName
+    : isDirectory
+    ? 'Folder'
+    : loadError
+    ? 'Could not open this file'
+    : 'Preview unavailable';
+
+  const renderLazyViewer = () => {
+    if (!fileData) return null;
+    switch (kind) {
+      case 'image':
+        return (
+          <ImageViewer
+            base64={fileData.base64 || ''}
+            mimeType={fileData.mime_type || 'image/png'}
+            name={fileName}
+          />
+        );
+      case 'markdown':
+        return (
+          <MarkdownViewer
+            initialText={fileData.text || ''}
+            fileName={fileName}
+            onSave={handleSaveText}
+          />
+        );
+      case 'code':
+        return (
+          <CodeEditorViewer
+            initialText={fileData.text || ''}
+            fileName={fileName}
+            onSave={handleSaveText}
+          />
+        );
+      case 'spreadsheet':
+        return (
+          <SpreadsheetViewer
+            sheets={fileData.sheets || []}
+            fileName={fileName}
+            rawText={fileData.text}
+            editable={fileData.editable}
+            onSave={fileData.editable ? handleSaveText : undefined}
+          />
+        );
+      case 'pdf':
+        return (
+          <PdfViewer
+            base64={fileData.base64}
+            extractedText={fileData.text}
+            pageCount={fileData.page_count}
+          />
+        );
+      case 'docx':
+        return <DocxViewer paragraphs={fileData.paragraphs} tables={fileData.tables} />;
+      case 'audio':
+      case 'video':
+        return (
+          <MediaViewer
+            kind={kind}
+            base64={fileData.base64 || ''}
+            mimeType={fileData.mime_type || 'application/octet-stream'}
+          />
+        );
+      case 'archive':
+        return <ArchiveViewer entries={fileData.entries || []} />;
+      default:
+        return null;
+    }
+  };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-6 select-none"
+      className="fv"
       onClick={(e) => {
-        // Close on backdrop click
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      {/* Loading State */}
-      {isLoading && (
-        <div className="w-full max-w-md bg-[#121520] border border-[#2B354C] rounded-2xl p-8 shadow-2xl flex flex-col items-center text-center">
-          <Loader size={28} className="text-indigo-400 animate-spin mb-3" />
-          <p className="text-xs text-slate-400">Loading file preview...</p>
-          <p className="text-[10px] text-slate-600 font-mono mt-1 truncate max-w-sm">{filePath}</p>
-        </div>
-      )}
-
-      {/* Error State */}
-      {!isLoading && loadError && !isDirectory && (
-        <div className="w-full max-w-md bg-[#121520] border border-[#2B354C] rounded-2xl p-6 shadow-2xl flex flex-col items-center text-center">
-          <div className="w-14 h-14 rounded-2xl bg-red-500/15 border border-red-500/30 flex items-center justify-center text-red-400 mb-4">
-            <AlertTriangle size={28} />
-          </div>
-          <h3 className="text-base font-semibold text-slate-100">File Preview Error</h3>
-          <p className="text-xs text-slate-400 mt-2 leading-relaxed">{loadError}</p>
-          <div className="w-full mt-3 p-2 rounded-lg bg-[#0E111A] border border-[#1F2637] text-[11px] font-mono text-slate-300 truncate">
-            {filePath}
-          </div>
-          <div className="flex items-center gap-3 mt-6 w-full">
-            <button
-              onClick={onClose}
-              className="flex-1 py-2 text-xs font-medium text-slate-400 hover:text-slate-200 bg-[#1A1F2E] hover:bg-[#22293C] rounded-lg transition"
-            >
-              Close
-            </button>
-            <button
-              onClick={handleReveal}
-              className="flex-1 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg flex items-center justify-center gap-1.5 transition shadow-xs"
-            >
-              <ExternalLink size={13} />
-              <span>Reveal in Explorer</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Directory or Unsupported File Type */}
-      {!isLoading && !loadError && (isDirectory || isUnsupported) && (
-        <div className="w-full max-w-md bg-[#121520] border border-[#2B354C] rounded-2xl p-6 shadow-2xl flex flex-col items-center text-center">
-          <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 mb-4">
-            {isDirectory ? <FolderOpen size={28} /> : <AlertTriangle size={28} />}
-          </div>
-
-          <h3 className="text-base font-semibold text-slate-100">
-            {isDirectory ? 'Folder Preview Not Supported' : 'File Type Not Supported'}
-          </h3>
-
-          <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-            {isDirectory
-              ? 'Directories cannot be displayed inside the code previewer. You can explore the directory directly in your system file explorer.'
-              : fileData?.message || 'This binary or system file type cannot be displayed as plain text.'}
-          </p>
-
-          <div className="w-full mt-3 p-2 rounded-lg bg-[#0E111A] border border-[#1F2637] text-[11px] font-mono text-slate-300 truncate">
-            {filePath}
-          </div>
-
-          <div className="flex items-center gap-3 mt-6 w-full">
-            <button
-              onClick={onClose}
-              className="flex-1 py-2 text-xs font-medium text-slate-400 hover:text-slate-200 bg-[#1A1F2E] hover:bg-[#22293C] rounded-lg transition"
-            >
-              Close
-            </button>
-            <button
-              onClick={handleReveal}
-              className="flex-1 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg flex items-center justify-center gap-1.5 transition shadow-xs"
-            >
-              <ExternalLink size={13} />
-              <span>Reveal in Explorer</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Standard File Preview Modal */}
-      {!isLoading && !loadError && hasContent && !isDirectory && !isUnsupported && (
-        <div className="w-full max-w-4xl h-[85vh] bg-[#10131E] border border-[#2B354C] rounded-2xl flex flex-col shadow-2xl overflow-hidden">
-          {/* Header */}
-          <div className="p-4 border-b border-[#1F2637] bg-[#0E111A] flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-indigo-600/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400 font-mono">
-                <FileCode size={16} />
-              </div>
+      <style>{css}</style>
+      <div
+        ref={sheetRef}
+        className={`fv-sheet${isPreview ? ' is-wide' : ''}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        tabIndex={-1}
+      >
+        {isPreview ? (
+          <>
+            <div className="fv-head">
               <div>
-                <div className="text-xs font-semibold text-slate-100 font-mono">{fileName}</div>
-                <div className="text-[10px] text-slate-500 font-mono truncate max-w-xl">{filePath}</div>
+                <h2>{title}</h2>
+                <div className="fv-path" title={fileData?.path || filePath}>
+                  {fileData?.path || filePath}
+                </div>
               </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              {fileData?.text && (
-                <button
-                  onClick={handleCopy}
-                  className="px-2.5 py-1 rounded bg-[#181D2B] hover:bg-[#22293B] text-slate-300 text-xs flex items-center gap-1 transition"
-                >
-                  {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
-                  <span>{copied ? 'Copied' : 'Copy Content'}</span>
+              <div className="fv-actions">
+                {fileData?.text && (
+                  <button type="button" className="fv-btn" onClick={handleCopy}>
+                    {copied ? 'Copied' : 'Copy'}
+                  </button>
+                )}
+                <button type="button" className="fv-btn" onClick={handleReveal}>
+                  Show in Explorer
                 </button>
-              )}
-              <button
-                onClick={handleReveal}
-                className="px-2.5 py-1 rounded bg-[#181D2B] hover:bg-[#22293B] text-slate-300 text-xs flex items-center gap-1 transition"
-              >
-                <ExternalLink size={12} />
-                <span>Reveal in Explorer</span>
-              </button>
-              <button
-                onClick={onClose}
-                className="p-1 rounded text-slate-400 hover:text-slate-200 transition"
-              >
-                <X size={18} />
-              </button>
-            </div>
-          </div>
-
-          {/* Content Viewer Body */}
-          <div className="flex-1 overflow-y-auto p-4 bg-[#090B10]">
-            {isImage && fileData?.base64 ? (
-              <div className="flex items-center justify-center h-full p-4">
-                <img
-                  src={
-                    fileData.base64.startsWith('data:')
-                      ? fileData.base64
-                      : `data:${fileData.mime_type || 'image/png'};base64,${fileData.base64}`
-                  }
-                  alt={fileName}
-                  className="max-h-full max-w-full object-contain rounded-lg shadow-lg border border-[#2B354C]"
-                />
+                <button type="button" className="fv-btn" onClick={onClose}>
+                  Close
+                </button>
               </div>
-            ) : isMarkdown && fileData?.text ? (
-              <div
-                className="markdown-content p-4 max-w-3xl mx-auto select-text"
-                dangerouslySetInnerHTML={{ __html: marked.parse(fileData.text) as string }}
-              />
-            ) : fileData?.text ? (
-              <pre className="text-xs font-mono text-slate-200 p-4 whitespace-pre-wrap leading-relaxed select-text">
-                {fileData.text}
-              </pre>
-            ) : (
-              <div className="flex items-center justify-center h-full text-xs text-slate-500">
-                No previewable text content found.
+            </div>
+            {actionError && (
+              <div className="fv-head" role="alert">
+                {actionError}
               </div>
             )}
+            <div className="fv-body">
+              <Suspense
+                fallback={
+                  <div className="flex flex-1 items-center justify-center text-[13px] text-white/50">
+                    Loading {kind} viewer engine...
+                  </div>
+                }
+              >
+                {renderLazyViewer()}
+              </Suspense>
+            </div>
+          </>
+        ) : (
+          <div className="fv-message">
+            <h2>{title}</h2>
+            {!isLoading && (
+              <p>{loadError || fileData?.message || 'Open it in Explorer to use another app.'}</p>
+            )}
+            <div className="fv-path" title={filePath}>
+              {filePath}
+            </div>
+            {actionError && <p role="alert">{actionError}</p>}
+            <div className="fv-actions">
+              {!isLoading && (
+                <button type="button" className="fv-btn" onClick={handleReveal}>
+                  Show in Explorer
+                </button>
+              )}
+              <button type="button" className="fv-btn" onClick={onClose}>
+                Close
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 };
+
+export default FileViewerModal;

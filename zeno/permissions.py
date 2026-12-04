@@ -6,11 +6,15 @@ and confirmation tracking for Zeno Desktop AI Assistant.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Callable, Optional
 
 from zeno.i18n import t
+from zeno.persistence import atomic_write_json
 from zeno.settings import CONFIRM_DESTRUCTIVE, PERMISSIONS_PATH
+
+logger = logging.getLogger("zeno.permissions")
 
 CATEGORIES = [
     "system_read",
@@ -22,6 +26,8 @@ CATEGORIES = [
     "python_exec",
     "web_search",
     "dev_tools",
+    "desktop_control",
+    "messaging",
 ]
 
 # In-memory tracking for this session
@@ -40,21 +46,24 @@ def load_permissions() -> dict[str, bool]:
                 if isinstance(data, dict):
                     _permissions_state = {k: bool(v) for k, v in data.items() if k in CATEGORIES}
                     return _permissions_state
-        except Exception:
-            pass
+                raise ValueError("Stored permissions must be a JSON object.")
+        except Exception as exc:
+            logger.error("Failed to load permissions from %s: %s", PERMISSIONS_PATH, exc)
+            raise
     _permissions_state = {}
     return _permissions_state
 
 
-def save_permissions(state: dict[str, bool]) -> None:
+def save_permissions(state: dict[str, bool]) -> bool:
     """Save permissions dictionary to permissions.json."""
     global _permissions_state
-    _permissions_state = dict(state)
     try:
-        with open(PERMISSIONS_PATH, "w", encoding="utf-8") as f:
-            json.dump(_permissions_state, f, indent=2)
-    except Exception:
-        pass
+        atomic_write_json(PERMISSIONS_PATH, state)
+    except Exception as exc:
+        logger.error("Failed to save permissions to %s: %s", PERMISSIONS_PATH, exc)
+        return False
+    _permissions_state = dict(state)
+    return True
 
 
 def is_category_allowed(category: str) -> bool:
@@ -76,12 +85,14 @@ def is_category_denied_in_session(category: str) -> bool:
 def set_category_permission(category: str, allowed: bool) -> None:
     """Set permission for a category and persist it."""
     load_permissions()
-    _permissions_state[category] = allowed
+    updated = dict(_permissions_state)
+    updated[category] = allowed
+    if not save_permissions(updated):
+        raise OSError(f"Could not persist permission for category '{category}'.")
     if not allowed:
         _session_denied_categories.add(category)
     else:
         _session_denied_categories.discard(category)
-    save_permissions(_permissions_state)
 
 
 def request_permission_if_needed(

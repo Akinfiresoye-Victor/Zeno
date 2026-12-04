@@ -7,16 +7,20 @@ Category: web_search
 from __future__ import annotations
 
 import json
+import logging
+from typing import Any
 from urllib.parse import quote_plus
 import urllib.request
 import urllib.error
 
 _DUCKDUCKGO_API_URL = "https://api.duckduckgo.com/?q={query}&format=json&no_html=1&skip_disambig=1"
+logger = logging.getLogger("zeno.tools.web")
 
 
 def web_search(query: str, max_results: int = 5) -> list[dict]:
     """
     Search the web for programming references, technical questions, or latest documentation.
+    Queries DuckDuckGo lite for live, authentic URLs, titles, and snippets.
 
     Args:
         query: Search keywords or question.
@@ -25,69 +29,85 @@ def web_search(query: str, max_results: int = 5) -> list[dict]:
     Returns:
         list[dict]: List of results with 'title', 'url', and 'snippet'.
     """
+    import html
+    import re
     clean_query = query.strip()
     if not clean_query:
         return []
 
-    encoded_query = quote_plus(clean_query)
-    url = _DUCKDUCKGO_API_URL.format(query=encoded_query)
-
     results = []
+
+    # 1. Primary: DuckDuckGo Lite live HTML search
     try:
+        encoded_query = quote_plus(clean_query)
         req = urllib.request.Request(
-            url,
-            headers={"User-Agent": "Zeno-Desktop-Assistant/2.0"},
+            "https://lite.duckduckgo.com/lite/",
+            data=b"q=" + clean_query.encode("utf-8"),
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
         )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
 
-        # Extract abstract if available
-        abstract_text = data.get("AbstractText", "")
-        abstract_url = data.get("AbstractURL", "")
-        heading = data.get("Heading", clean_query)
-        if abstract_text:
-            results.append({
-                "title": heading,
-                "url": abstract_url or "https://duckduckgo.com/?q=" + encoded_query,
-                "snippet": abstract_text,
-            })
-
-        # Extract related topics
-        related_topics = data.get("RelatedTopics", [])
-        for item in related_topics:
+        matches = re.findall(
+            r"<a[^>]+href=[\x27\x22]([^\x27\x22]+)[\x27\x22][^>]*class=[\x27\x22]result-link[\x27\x22][^>]*>(.*?)</a>.*?class=[\x27\x22]result-snippet[\x27\x22][^>]*>(.*?)</td>",
+            body,
+            re.S,
+        )
+        for href, raw_title, raw_snippet in matches:
             if len(results) >= max_results:
                 break
-            if isinstance(item, dict) and "Text" in item and "FirstURL" in item:
+            clean_title = html.unescape(re.sub(r"<[^>]+>", "", raw_title).strip())
+            clean_snippet = html.unescape(re.sub(r"<[^>]+>", "", raw_snippet).strip())
+            if href and clean_title:
                 results.append({
-                    "title": item.get("Text", "")[:60] + "...",
-                    "url": item.get("FirstURL", ""),
-                    "snippet": item.get("Text", ""),
+                    "title": clean_title,
+                    "url": href,
+                    "snippet": clean_snippet,
                 })
-            elif isinstance(item, dict) and "Topics" in item:
-                for sub_topic in item.get("Topics", []):
-                    if len(results) >= max_results:
-                        break
-                    if "Text" in sub_topic and "FirstURL" in sub_topic:
-                        results.append({
-                            "title": sub_topic.get("Text", "")[:60] + "...",
-                            "url": sub_topic.get("FirstURL", ""),
-                            "snippet": sub_topic.get("Text", ""),
-                        })
+    except Exception as exc:
+        logger.warning("DuckDuckGo HTML search failed for %r: %s", clean_query, exc)
 
-    except Exception:
-        # Fallback informative mock result if network offline
-        results.append({
-            "title": f"Web Search: {clean_query}",
-            "url": f"https://www.google.com/search?q={encoded_query}",
-            "snippet": f"Web query dispatched for '{clean_query}'. Consult official documentation or language specs.",
-        })
-
+    # 2. Secondary fallback: DuckDuckGo JSON Instant Answer API
     if not results:
-        results.append({
-            "title": f"Results for: {clean_query}",
-            "url": f"https://duckduckgo.com/?q={encoded_query}",
-            "snippet": f"No direct instant summary found for '{clean_query}'. Check official documentation.",
-        })
+        try:
+            encoded_query = quote_plus(clean_query)
+            url = _DUCKDUCKGO_API_URL.format(query=encoded_query)
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "Zeno-Desktop-Assistant/2.0"},
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+
+            abstract_text = data.get("AbstractText", "")
+            abstract_url = data.get("AbstractURL", "")
+            heading = data.get("Heading", clean_query)
+            if abstract_text:
+                results.append({
+                    "title": heading,
+                    "url": abstract_url or "https://duckduckgo.com/?q=" + encoded_query,
+                    "snippet": abstract_text,
+                })
+
+            related_topics = data.get("RelatedTopics", [])
+            for item in related_topics:
+                if len(results) >= max_results:
+                    break
+                if isinstance(item, dict) and "Text" in item and "FirstURL" in item:
+                    results.append({
+                        "title": item.get("Text", "")[:60] + "...",
+                        "url": item.get("FirstURL", ""),
+                        "snippet": item.get("Text", ""),
+                    })
+        except Exception as exc:
+            logger.warning("DuckDuckGo fallback search failed for %r: %s", clean_query, exc)
+
+    # Do not present a search-results page as if it were a verified source.
+    if not results:
+        return []
 
     return results[:max_results]
 
@@ -99,8 +119,6 @@ def fetch_webpage_content(url_or_domain: str, max_chars: int = 4000) -> dict[str
     """
     import html
     import re
-    from typing import Any
-
     clean_target = url_or_domain.strip().strip("'\"<>")
     if not clean_target:
         return {"ok": False, "error": "Empty URL provided."}
@@ -159,4 +177,3 @@ def fetch_webpage_content(url_or_domain: str, max_chars: int = 4000) -> dict[str
             "error": str(exc),
             "fallback_search": snippets,
         }
-

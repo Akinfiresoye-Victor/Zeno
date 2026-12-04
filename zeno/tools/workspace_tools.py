@@ -22,6 +22,19 @@ _CATEGORY_MAPPING = {
 }
 
 
+def create_folder(path: str) -> dict[str, str]:
+    """Create a folder at a relative path inside the active task workspace."""
+    target = validate_and_resolve_path(path, is_write=True)
+    if target.exists() and not target.is_dir():
+        raise FileExistsError(f"A file already exists at the requested folder path: {target}")
+    existed = target.is_dir()
+    target.mkdir(parents=True, exist_ok=True)
+    return {
+        "path": str(target.resolve()),
+        "status": "ready" if existed else "created",
+    }
+
+
 def create_project_workspace(
     project_name: str,
     folder_type: str = "project",

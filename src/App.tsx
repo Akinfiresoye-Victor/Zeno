@@ -2,8 +2,6 @@ import React, { useState, useEffect, useMemo } from 'react';
 import {
   NavigationTab,
   AssistantThread,
-  AgentRunRecord,
-  ChecklistStep,
   ApiKeySlot,
   SystemTelemetry,
 } from './types';
@@ -11,18 +9,22 @@ import { api } from './services/api';
 import { Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
 import { AssistantPage } from './pages/AssistantPage';
-import { AgentWorkspacePage } from './pages/AgentWorkspacePage';
 import { FilesPage } from './pages/FilesPage';
-import { JobsPage } from './pages/JobsPage';
-import { OrchidPage } from './pages/OrchidPage';
+import { ToolsPage } from './pages/ToolsPage';
 import { MemoryPage } from './pages/MemoryPage';
+import { MascotPage } from './pages/MascotPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { FileViewerModal } from './components/common/FileViewerModal';
+import { MascotProvider } from './components/mascot/MascotProvider';
+import { MascotOverlay } from './components/mascot/MascotOverlay';
+import { mascotBus } from './mascot/bus';
+import { mascotContext } from './mascot/context';
+import { isTheme } from './ui/theme';
+import { isLiteEnabled, useLiteMode } from './ui/lite';
 
-// Catalog of models available per provider
 const PROVIDER_MODELS: Record<string, string[]> = {
-  Gemini: ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash'],
-  'Anthropic Claude': ['claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022'],
+  Gemini: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'],
+  'Anthropic Claude': ['claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022', 'claude-3-opus-20240229'],
   OpenRouter: [
     'openrouter/google/gemini-2.5-flash',
     'openrouter/anthropic/claude-3.5-sonnet',
@@ -35,24 +37,17 @@ const PROVIDER_MODELS: Record<string, string[]> = {
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavigationTab>('assistant');
 
-  // Multi-provider key slots
-  const [apiKeySlots, setApiKeySlots] = useState<ApiKeySlot[]>(() => {
-    try {
-      const saved = localStorage.getItem('zeno_api_key_slots');
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return [
-      { id: 'slot-1', provider: 'Gemini', key: '' },
-      { id: 'slot-2', provider: 'Anthropic Claude', key: '' },
-      { id: 'slot-3', provider: 'OpenRouter', key: '' },
-    ];
-  });
+  const [apiKeySlots, setApiKeySlots] = useState<ApiKeySlot[]>([
+    { id: 'slot-1', provider: 'Gemini', key: '' },
+    { id: 'slot-2', provider: 'Anthropic Claude', key: '' },
+    { id: 'slot-3', provider: 'OpenRouter', key: '' },
+    { id: 'slot-4', provider: 'OpenAI', key: '' },
+    { id: 'slot-5', provider: 'Groq', key: '' },
+  ]);
 
-  const [workspaceDir, setWorkspaceDir] = useState<string>(() => {
-    return localStorage.getItem('zeno_workspace_dir') || '~/Documents/ZenoWorkspace';
-  });
+  const [workspaceDir, setWorkspaceDir] = useState<string>('~/Documents/ZenoWorkspace');
+  const [isGenerating, setIsGenerating] = useState(false);
 
-  // Calculate available models strictly based on active keys
   const availableModels = useMemo(() => {
     const list: string[] = [];
     apiKeySlots.forEach((slot) => {
@@ -66,497 +61,324 @@ export default function App() {
     return list.length > 0 ? list : ['gemini-3.5-flash-lite'];
   }, [apiKeySlots]);
 
-  const [activeModel, setActiveModel] = useState<string>(() => {
-    return localStorage.getItem('zeno_active_model') || 'gemini-3.5-flash-lite';
-  });
+  const [activeModel, setActiveModel] = useState<string>('gemini-3.5-flash-lite');
 
-  // System Telemetry
+  useEffect(() => {
+    if (availableModels.length > 0 && !availableModels.includes(activeModel)) {
+      setActiveModel(availableModels[0]);
+    }
+  }, [availableModels, activeModel]);
   const [telemetry, setTelemetry] = useState<SystemTelemetry | null>(null);
-
-  // Assistant threads
   const [threads, setThreads] = useState<AssistantThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string>('');
-
-  // Agent runs & checklist
-  const [runs, setRuns] = useState<AgentRunRecord[]>([]);
-  const [activeRunId, setActiveRunId] = useState<string>('');
-  const [checklistSteps, setChecklistSteps] = useState<ChecklistStep[]>([]);
-  const [isExecutingAgent, setIsExecutingAgent] = useState(false);
-  const [liveLogs, setLiveLogs] = useState<{ type: string; text: string; ts: string }[]>([]);
-
-  // In-app file viewer modal state
+  const [startupError, setStartupError] = useState('');
   const [viewerPath, setViewerPath] = useState<string | null>(null);
+  const [pendingToolAttach, setPendingToolAttach] = useState<string | null>(null);
+  const [filesRefreshKey, setFilesRefreshKey] = useState(0);
+  const liteMode = useLiteMode();
 
-  // Load initial data
   useEffect(() => {
+    mascotContext.setPage(activeTab);
+    mascotBus.emit({ type: 'page_changed', page: activeTab });
+  }, [activeTab]);
+
+  useEffect(() => {
+    mascotContext.setWorkspaceName(workspaceDir);
+  }, [workspaceDir]);
+
+  useEffect(() => {
+    const waitForBridge = (): Promise<boolean> =>
+      new Promise((resolve) => {
+        if ((window as any).pywebview?.api) return resolve(true);
+        let attempts = 0;
+        const poll = setInterval(() => {
+          attempts++;
+          if ((window as any).pywebview?.api) {
+            clearInterval(poll);
+            resolve(true);
+          } else if (attempts > 20) {
+            clearInterval(poll);
+            resolve(false);
+          }
+        }, 150);
+      });
+
     const init = async () => {
-      // 1. Assistant threads
-      const loadedThreads = await api.assistant.getThreads();
-      setThreads(loadedThreads);
-      if (loadedThreads.length > 0) {
-        setActiveThreadId(loadedThreads[0].id);
-      }
+      await waitForBridge();
 
-      // 2. Agent runs
-      const loadedRuns = await api.agent.getRuns();
-      setRuns(loadedRuns);
-      if (loadedRuns.length > 0) {
-        const first = loadedRuns[0];
-        setActiveRunId(first.id);
-        const checklist = await api.agent.getRunChecklist(first.project_folder);
-        if (checklist && checklist.steps) {
-          setChecklistSteps(checklist.steps);
-        }
-      }
-
-      // 3. System Telemetry
-      const telem = await api.settings.getSystemStatus();
-      setTelemetry(telem);
-
-      // 4. Restore API keys from backend .env (survives app restart)
       try {
-        const backendKeys = await api.settings.loadApiKeys();
-        if (backendKeys && backendKeys.length > 0) {
-          setApiKeySlots((prev) => {
-            const merged = [...prev];
-            backendKeys.forEach((bk) => {
-              const existing = merged.find((s) => s.provider === bk.provider);
-              if (existing) {
-                // Only overwrite if localStorage slot is empty
-                if (!existing.key || existing.key.trim().length === 0) {
-                  existing.key = bk.key;
-                }
-              } else {
-                merged.push({ id: `slot-${Date.now()}-${bk.provider}`, provider: bk.provider as any, key: bk.key });
-              }
-            });
-            localStorage.setItem('zeno_api_key_slots', JSON.stringify(merged));
-            return merged;
-          });
+        const savedTheme = localStorage.getItem('zeno-theme');
+        if (isTheme(savedTheme)) {
+          (window as any).pywebview?.api?.set_window_theme?.({ theme: savedTheme }).catch(() => {});
+        }
+        if (isLiteEnabled()) {
+          (window as any).pywebview?.api?.set_lite_mode?.({ enabled: true }).catch(() => {});
         }
       } catch {}
+
+      try {
+        const loadedThreads = await api.assistant.getThreads();
+        const nonEmpty = Array.isArray(loadedThreads)
+          ? loadedThreads.filter((t) => Array.isArray(t.messages) && t.messages.length > 0)
+          : [];
+        setThreads(nonEmpty);
+        // Always start on a fresh standby chat without saving an empty conversation
+        setActiveThreadId('');
+      } catch (err: any) {
+        setStartupError(`Could not load conversations: ${err.message}`);
+      }
+
+      try {
+        const telem = await api.settings.getSystemStatus();
+        if (telem) setTelemetry(telem);
+      } catch (err: any) {
+        console.error('Could not load system telemetry:', err);
+      }
+
+      try {
+        const settings = await api.settings.loadAllSettings();
+        if (settings) {
+          if (Array.isArray(settings.apiKeySlots) && settings.apiKeySlots.length > 0) {
+            setApiKeySlots(
+              settings.apiKeySlots.map((s: Partial<ApiKeySlot>, idx: number) => ({
+                id: s.id || `slot-${idx + 1}`,
+                provider: (s.provider as ApiKeySlot['provider']) || 'Gemini',
+                key: s.key || '',
+              })),
+            );
+          } else if (settings.keys) {
+            setApiKeySlots([
+              { id: 'slot-1', provider: 'Gemini', key: settings.keys['Gemini'] || '' },
+              { id: 'slot-2', provider: 'Anthropic Claude', key: settings.keys['Anthropic Claude'] || '' },
+              { id: 'slot-3', provider: 'OpenRouter', key: settings.keys['OpenRouter'] || '' },
+              { id: 'slot-4', provider: 'OpenAI', key: settings.keys['OpenAI'] || '' },
+              { id: 'slot-5', provider: 'Groq', key: settings.keys['Groq'] || '' },
+            ]);
+          }
+          if (settings.defaultModel) {
+            setActiveModel(settings.defaultModel);
+          }
+          if (settings.defaultWorkspace) {
+            setWorkspaceDir(settings.defaultWorkspace);
+          }
+        }
+      } catch (err: any) {
+        setStartupError((current) => current || `Could not load saved settings: ${err.message}`);
+      }
     };
     init();
 
-    const interval = setInterval(async () => {
-      const telem = await api.settings.getSystemStatus();
-      if (telem) setTelemetry(telem);
-    }, 5000);
-    return () => clearInterval(interval);
+    const fetchTelem = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      try {
+        const telem = await api.settings.getSystemStatus();
+        if (telem) setTelemetry(telem);
+      } catch {}
+    };
+
+    const intervalMs = liteMode ? 60000 : 15000;
+    const interval = setInterval(fetchTelem, intervalMs);
+    const onVisibilityChange = () => {
+      if (!document.hidden) fetchTelem();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [liteMode]);
+
+  // Global external link interceptor: prevents PyWebView from navigating in-app
+  useEffect(() => {
+    const handleLinkClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+      const anchor = target.closest('a') as HTMLAnchorElement | null;
+      if (!anchor) return;
+
+      const href = anchor.getAttribute('href') || '';
+      if (!href.startsWith('http://') && !href.startsWith('https://')) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      const pyapi = (window as any).pywebview?.api;
+      if (pyapi && typeof pyapi.open_url === 'function') {
+        pyapi.open_url(href);
+      } else {
+        window.open(href, '_blank', 'noopener,noreferrer');
+      }
+    };
+
+    document.addEventListener('click', handleLinkClick, true);
+    return () => document.removeEventListener('click', handleLinkClick, true);
   }, []);
 
-  const activeRun = runs.find((r) => r.id === activeRunId) || runs[0] || null;
-  const primaryApiKey = apiKeySlots.find((s) => s.key && s.key.trim().length > 0)?.key || '';
+  const activeProvider = activeModel.toLowerCase().startsWith('claude')
+    ? 'Anthropic Claude'
+    : activeModel.toLowerCase().startsWith('openrouter/')
+      ? 'OpenRouter'
+      : /^(gpt|o3)/i.test(activeModel)
+        ? 'OpenAI'
+        : /^(llama|mixtral)/i.test(activeModel)
+          ? 'Groq'
+          : 'Gemini';
+  const chatApiKey = apiKeySlots.find((slot) => slot.provider === activeProvider && slot.key.trim())?.key || '';
+  const geminiApiKey = apiKeySlots.find((slot) => slot.provider === 'Gemini' && slot.key.trim())?.key || '';
+  const memoryModel = activeModel.toLowerCase().startsWith('gemini-')
+    ? activeModel
+    : 'gemini-3.5-flash-lite';
 
-  // Thread actions
   const handleSelectThread = (threadId: string) => {
     setActiveThreadId(threadId);
   };
 
-  const handleCreateThread = async () => {
-    const created = await api.assistant.createThread('New Conversation');
-    setThreads((prev) => [created, ...prev]);
-    setActiveThreadId(created.id);
+  const handleCreateThread = () => {
+    // Switch to a fresh standby chat; it is only saved once a message is sent.
+    setActiveThreadId('');
   };
 
   const handleDeleteThread = async (threadId: string) => {
-    await api.assistant.deleteThread(threadId);
-    const updated = threads.filter((t) => t.id !== threadId);
-    setThreads(updated);
-    if (activeThreadId === threadId && updated.length > 0) {
-      setActiveThreadId(updated[0].id);
-    }
-  };
-
-  // Agent Run actions
-  const handleSelectRun = async (run: AgentRunRecord) => {
-    setActiveRunId(run.id);
-    const cl = await api.agent.getRunChecklist(run.project_folder);
-    setChecklistSteps(cl.steps || []);
-  };
-
-  const handleStartNewRun = async (task: string, projectName?: string) => {
-    setIsExecutingAgent(true);
-    setLiveLogs((prev) => [
-      ...prev,
-      {
-        type: 'info',
-        text: `Starting autonomous agent task: "${task}"`,
-        ts: new Date().toLocaleTimeString(),
-      },
-    ]);
-
     try {
-      const created = await api.agent.createRun({
-        task,
-        projectName,
-        model: activeModel,
-        customApiKey: primaryApiKey,
-      });
+      await api.assistant.deleteThread(threadId);
+      const updated = threads.filter((t) => t.id !== threadId);
 
-      setRuns((prev) => [created.run, ...prev]);
-      setActiveRunId(created.run.id);
-      const initialSteps = created.steps || [];
-      setChecklistSteps(initialSteps);
-
-      setLiveLogs((prev) => [
-        ...prev,
-        {
-          type: 'info',
-          text: `Initialized project folder: ${created.project_folder}`,
-          ts: new Date().toLocaleTimeString(),
-        },
-        {
-          type: 'info',
-          text: `Generated ${initialSteps.length} steps — starting autonomous execution...`,
-          ts: new Date().toLocaleTimeString(),
-        },
-      ]);
-
-      // Auto-execute all steps sequentially
-      let currentSteps = initialSteps;
-      for (let i = 0; i < currentSteps.length; i++) {
-        const step = currentSteps[i];
-        if (step.status === 'completed') continue;
-
-        setLiveLogs((prev) => [
-          ...prev,
-          {
-            type: 'tool',
-            text: `▶ Executing Step ${Number(step.id)}: "${step.title}"...`,
-            ts: new Date().toLocaleTimeString(),
-          },
-        ]);
-
-        // Mark in_progress
-        setChecklistSteps((prev) =>
-          prev.map((s) => (s.id === step.id ? { ...s, status: 'in_progress' } : s))
-        );
-
-        try {
-          const stepRes = await api.agent.executeStep({
-            run_id: created.run.id,
-            step_id: step.id,
-            project_folder: created.run.project_folder,
-            model: activeModel,
-            customApiKey: primaryApiKey,
-          });
-
-          // Refresh checklist from disk
-          const updatedChecklist = await api.agent.getRunChecklist(created.run.project_folder);
-          if (updatedChecklist?.steps?.length > 0) {
-            setChecklistSteps(updatedChecklist.steps);
-            currentSteps = updatedChecklist.steps;
-          } else {
-            setChecklistSteps((prev) =>
-              prev.map((s) =>
-                s.id === step.id ? { ...s, status: 'completed', evidence: stepRes.evidence } : s
-              )
-            );
-          }
-
-          setLiveLogs((prev) => [
-            ...prev,
-            {
-              type: 'info',
-              text: `✓ Step ${step.id} complete.`,
-              ts: new Date().toLocaleTimeString(),
-            },
-          ]);
-        } catch (stepErr: any) {
-          setLiveLogs((prev) => [
-            ...prev,
-            {
-              type: 'error',
-              text: `✗ Step ${step.id} failed: ${stepErr.message}`,
-              ts: new Date().toLocaleTimeString(),
-            },
-          ]);
-          setChecklistSteps((prev) =>
-            prev.map((s) =>
-              s.id === step.id
-                ? { ...s, status: 'failed', retry_count: s.retry_count + 1, error_message: stepErr.message }
-                : s
-            )
-          );
-          // Continue to next step instead of stopping entirely
-        }
+      // Fix: deleting the last conversation used to leave the app pointing at a
+      // thread that no longer exists. Start a fresh one instead.
+      if (updated.length === 0) {
+        const created = await api.assistant.createThread('New Conversation');
+        setThreads([created]);
+        setActiveThreadId(created.id);
+        return;
       }
 
-      setLiveLogs((prev) => [
-        ...prev,
-        {
-          type: 'info',
-          text: '🎉 All steps executed! Task complete.',
-          ts: new Date().toLocaleTimeString(),
-        },
-      ]);
+      setThreads(updated);
+      if (activeThreadId === threadId) {
+        setActiveThreadId(updated[0].id);
+      }
     } catch (err: any) {
-      setLiveLogs((prev) => [
-        ...prev,
-        {
-          type: 'error',
-          text: `Failed to initialize run: ${err.message}`,
-          ts: new Date().toLocaleTimeString(),
-        },
-      ]);
-    } finally {
-      setIsExecutingAgent(false);
+      setStartupError(`Could not delete conversation: ${err.message}`);
     }
   };
 
-
-  const handleExecuteNextStep = async () => {
-    if (!activeRun || isExecutingAgent) return;
-    setIsExecutingAgent(true);
-
-    const nextPending = checklistSteps.find((s) => s.status === 'pending' || s.status === 'failed');
-    if (!nextPending) {
-      setLiveLogs((prev) => [
-        ...prev,
-        {
-          type: 'info',
-          text: 'All checklist steps verified! Run complete.',
-          ts: new Date().toLocaleTimeString(),
-        },
-      ]);
-      setIsExecutingAgent(false);
-      return;
-    }
-
-    setLiveLogs((prev) => [
-      ...prev,
-      {
-        type: 'tool',
-        text: `Executing Step ${nextPending.id}: "${nextPending.title}"...`,
-        ts: new Date().toLocaleTimeString(),
-      },
-    ]);
-
-    // Mark in_progress in UI
-    setChecklistSteps((prev) =>
-      prev.map((s) => (s.id === nextPending.id ? { ...s, status: 'in_progress' } : s))
+  const handleSaveApiKeySlots = async (slots: ApiKeySlot[]) => {
+    const saved = await api.settings.saveApiKeys(
+      slots.map((s) => ({ id: s.id, provider: s.provider, key: s.key }))
     );
-
-    try {
-      const stepRes = await api.agent.executeStep({
-        run_id: activeRun.id,
-        step_id: nextPending.id,
-        project_folder: activeRun.project_folder,
-        model: activeModel,
-        customApiKey: primaryApiKey,
-      });
-
-      // Refresh checklist from disk
-      const updatedChecklist = await api.agent.getRunChecklist(activeRun.project_folder);
-      if (updatedChecklist && updatedChecklist.steps && updatedChecklist.steps.length > 0) {
-        setChecklistSteps(updatedChecklist.steps);
-      } else {
-        // Fallback update
-        setChecklistSteps((prev) =>
-          prev.map((s) =>
-            s.id === nextPending.id
-              ? {
-                  ...s,
-                  status: 'completed',
-                  evidence: {
-                    files_created: stepRes.files_created || ['main.py'],
-                    command_exit_codes: [stepRes.exit_code || 0],
-                  },
-                  orchid_verdict: stepRes.orchid_verdict,
-                }
-              : s
-          )
-        );
-      }
-
-      setLiveLogs((prev) => [
-        ...prev,
-        {
-          type: 'info',
-          text: `Step ${nextPending.id} passed verification.`,
-          ts: new Date().toLocaleTimeString(),
-        },
-      ]);
-    } catch (err: any) {
-      setLiveLogs((prev) => [
-        ...prev,
-        {
-          type: 'error',
-          text: `Step failed: ${err.message}`,
-          ts: new Date().toLocaleTimeString(),
-        },
-      ]);
-      setChecklistSteps((prev) =>
-        prev.map((s) =>
-          s.id === nextPending.id
-            ? { ...s, status: 'failed', retry_count: s.retry_count + 1, error_message: err.message }
-            : s
-        )
-      );
-    } finally {
-      setIsExecutingAgent(false);
-    }
-  };
-
-  const handleStopRun = async (runId: string) => {
-    await api.agent.stopRun(runId);
-    setIsExecutingAgent(false);
-    setLiveLogs((prev) => [
-      ...prev,
-      {
-        type: 'info',
-        text: 'Agent execution stopped by operator.',
-        ts: new Date().toLocaleTimeString(),
-      },
-    ]);
-  };
-
-  const handleJumpBack = async (targetStepId: string, reason: string) => {
-    if (!activeRun) return;
-    await api.agent.jumpToStep({
-      project_folder: activeRun.project_folder,
-      target_step_id: targetStepId,
-      reason,
-    });
-    // Invalidate dependent steps in UI
-    const targetIdx = checklistSteps.findIndex((s) => s.id === targetStepId);
-    if (targetIdx !== -1) {
-      setChecklistSteps((prev) =>
-        prev.map((s, idx) => (idx >= targetIdx ? { ...s, status: 'pending' } : s))
-      );
-    }
-    setLiveLogs((prev) => [
-      ...prev,
-      {
-        type: 'info',
-        text: `Jump-back executed to Step ${targetStepId}: ${reason}`,
-        ts: new Date().toLocaleTimeString(),
-      },
-    ]);
-  };
-
-  const handleRenameProject = async (runId: string, newName: string) => {
-    const res = await api.agent.renameProjectFolder({ run_id: runId, new_name: newName });
-    if (res.ok && res.new_name) {
-      setRuns((prev) =>
-        prev.map((r) =>
-          r.id === runId
-            ? {
-                ...r,
-                workspace_name: res.new_name!,
-                title: res.new_name!,
-                project_folder: res.new_name ? r.project_folder.replace(/[^\\/]+$/, res.new_name) : r.project_folder,
-              }
-            : r
-        )
-      );
-    }
-  };
-
-  const handleSaveApiKeySlots = (slots: ApiKeySlot[]) => {
+    if (!saved) throw new Error('API keys could not be saved.');
     setApiKeySlots(slots);
-    localStorage.setItem('zeno_api_key_slots', JSON.stringify(slots));
-    // Persist to backend .env so keys survive app restart
-    api.settings.saveApiKeys(
-      slots.map((s) => ({ provider: s.provider, key: s.key }))
-    ).catch(() => {});
   };
 
-  const handleSaveWorkspaceDir = (dir: string) => {
+  const handleSaveWorkspaceDir = async (dir: string) => {
+    const saved = await api.settings.saveWorkspaceDir(dir);
+    if (!saved) throw new Error('Workspace directory could not be saved.');
     setWorkspaceDir(dir);
-    localStorage.setItem('zeno_workspace_dir', dir);
   };
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[#0B0D13] text-slate-100 font-sans select-none">
-      {/* Sidebar Navigation Rail */}
-      <Sidebar
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        activeRunCount={isExecutingAgent ? 1 : 0}
-        activeProjectName={activeRun?.workspace_name || activeRun?.title}
-      />
+    <MascotProvider>
+    {/* Pure black shell. No select-none here: text stays selectable and
+        index.css makes only buttons, nav and labels non-selectable. */}
+    <div className="flex h-screen w-screen overflow-hidden bg-black text-white font-sans">
+      <Sidebar activeTab={activeTab} onSelectTab={setActiveTab} />
 
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col overflow-hidden">
-        {/* Header Bar */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <Header
           activeTab={activeTab}
           activeModel={activeModel}
           availableModels={availableModels}
           onChangeModel={(m) => {
+            if (isGenerating) return;
+            const previousModel = activeModel;
             setActiveModel(m);
-            localStorage.setItem('zeno_active_model', m);
+            api.settings.saveActiveModel(m).catch((err) => {
+              setActiveModel(previousModel);
+              setStartupError(`Could not save active model: ${err.message}`);
+            });
           }}
+          isModelLocked={isGenerating}
           telemetry={telemetry}
-          activeProjectName={activeRun?.workspace_name || activeRun?.title}
         />
 
-        {/* View Switcher */}
-        <main className="flex-1 flex overflow-hidden">
-          {activeTab === 'assistant' && (
+        {startupError && (
+          <div
+            role="alert"
+            className="flex items-start justify-between gap-4 border-b border-flare-500/40 bg-flare-950/70 px-5 py-2.5 text-[13px] text-flare-200"
+          >
+            <span className="min-w-0 break-words">{startupError}</span>
+            <button
+              type="button"
+              onClick={() => setStartupError('')}
+              className="shrink-0 rounded-control px-2 py-0.5 text-flare-200/80 transition-colors hover:bg-white/10 hover:text-white"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        <main id="main" className="flex min-w-0 flex-1 overflow-hidden">
+          <div className={`flex min-w-0 flex-1 overflow-hidden ${activeTab === 'assistant' ? '' : 'hidden'}`}>
             <AssistantPage
               threads={threads}
               activeThreadId={activeThreadId}
               onSelectThread={handleSelectThread}
               onCreateThread={handleCreateThread}
               onDeleteThread={handleDeleteThread}
+              onUpdateThreads={(updated) => setThreads(updated)}
               activeModel={activeModel}
-              apiKey={primaryApiKey}
-              activeRunTitle={activeRun?.title}
-              isAgentRunning={isExecutingAgent}
+              apiKey={chatApiKey}
+              onSendingChange={setIsGenerating}
+              pendingToolAttach={pendingToolAttach}
+              onConsumedPendingTool={() => setPendingToolAttach(null)}
             />
-          )}
+          </div>
 
-          {activeTab === 'agent' && (
-            <AgentWorkspacePage
-              runs={runs}
-              activeRun={activeRun}
-              checklistSteps={checklistSteps}
-              onSelectRun={handleSelectRun}
-              onStartNewRun={handleStartNewRun}
-              onStopRun={handleStopRun}
-              onExecuteNextStep={handleExecuteNextStep}
-              onJumpBack={handleJumpBack}
-              onRenameProject={handleRenameProject}
-              onOpenFileViewer={(path) => setViewerPath(path)}
-              isExecuting={isExecutingAgent}
-              liveLogs={liveLogs}
-            />
-          )}
-
-          {activeTab === 'files' && (
+          <div className={`flex min-w-0 flex-1 overflow-hidden ${activeTab === 'files' ? '' : 'hidden'}`}>
             <FilesPage
-              projectFolder={activeRun?.project_folder || ''}
-              projectName={activeRun?.workspace_name || activeRun?.title || ''}
+              projectFolder={workspaceDir}
+              projectName="Zeno Workspace"
+              isActive={activeTab === 'files'}
+              refreshTrigger={filesRefreshKey}
               onOpenFileViewer={(path) => setViewerPath(path)}
             />
-          )}
+          </div>
 
-          {activeTab === 'jobs' && <JobsPage />}
+          <div className={`flex min-w-0 flex-1 overflow-hidden ${activeTab === 'tools' ? '' : 'hidden'}`}>
+            <ToolsPage
+              onAttachToolInChat={(tool) => {
+                setPendingToolAttach(tool.name);
+                setActiveTab('assistant');
+              }}
+            />
+          </div>
 
-          {activeTab === 'orchid' && <OrchidPage />}
+          <div className={`flex min-w-0 flex-1 overflow-hidden ${activeTab === 'memory' ? '' : 'hidden'}`}>
+            <MemoryPage apiKey={geminiApiKey} activeModel={memoryModel} />
+          </div>
 
-          {activeTab === 'memory' && (
-            <MemoryPage apiKey={primaryApiKey} activeModel={activeModel} />
-          )}
+          <div className={`flex min-w-0 flex-1 overflow-hidden ${activeTab === 'mascot' ? '' : 'hidden'}`}>
+            <MascotPage />
+          </div>
 
-          {activeTab === 'settings' && (
+          <div className={`flex min-w-0 flex-1 overflow-hidden ${activeTab === 'settings' ? '' : 'hidden'}`}>
             <SettingsPage
               apiKeySlots={apiKeySlots}
               onSaveApiKeySlots={handleSaveApiKeySlots}
               workspaceDir={workspaceDir}
               onSaveWorkspaceDir={handleSaveWorkspaceDir}
             />
-          )}
+          </div>
         </main>
       </div>
 
-      {/* In-App File Viewer Modal */}
       {viewerPath && (
-        <FileViewerModal filePath={viewerPath} onClose={() => setViewerPath(null)} />
+        <FileViewerModal
+          filePath={viewerPath}
+          onClose={() => setViewerPath(null)}
+          onFileSaved={() => setFilesRefreshKey((k) => k + 1)}
+        />
       )}
+      <MascotOverlay />
     </div>
+    </MascotProvider>
   );
 }

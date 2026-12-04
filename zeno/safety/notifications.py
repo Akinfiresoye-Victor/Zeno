@@ -47,12 +47,15 @@ def send_desktop_notification(title: str, message: str) -> bool:
             f"$objNotifyIcon.Visible = $True;"
             f"$objNotifyIcon.ShowBalloonTip(5000);"
         )
+        from zeno.engine.jobs import get_windows_subprocess_kwargs
+
         subprocess.run(
             ["powershell", "-NoProfile", "-Command", ps_script],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             shell=False,
             timeout=5,
+            **get_windows_subprocess_kwargs(),
         )
         return True
     except Exception:

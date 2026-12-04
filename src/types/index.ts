@@ -2,14 +2,26 @@
  * Unified Type Definitions for Zeno Desktop AI Assistant
  */
 
-export type NavigationTab =
-  | 'assistant'
-  | 'agent'
-  | 'files'
-  | 'jobs'
-  | 'orchid'
-  | 'memory'
-  | 'settings';
+export type NavigationTab = 'assistant' | 'files' | 'tools' | 'memory' | 'mascot' | 'settings';
+
+export type ThinkingLevel = 'Auto' | 'Basic' | 'Medium' | 'Expert';
+
+export interface ToolCatalogItem {
+  name: string;
+  description: string;
+  category: string;
+  permission: string;
+  source: 'zeno' | 'zai';
+  parameters: string[];
+}
+
+export interface ScreenTarget {
+  id: string;
+  name: string;
+  description: string;
+  type: 'display' | 'browser_tab' | 'app_window';
+  hwnd?: number;
+}
 
 export interface AttachedItem {
   id: string;
@@ -28,116 +40,34 @@ export interface AssistantMessage {
   attachments?: AttachedItem[];
   tokens?: { input: number; output: number };
   isStreaming?: boolean;
+  thinkingLevel?: ThinkingLevel;
+  toolsUsed?: string[];
+  verified?: boolean;
+  verificationSummary?: string;
 }
 
 export interface AssistantThread {
   id: string;
   title: string;
-  created_at: string;
-  updated_at: string;
+  created_at: number | string;
+  last_activity?: number | string;
+  updated_at?: number | string;
   messages: AssistantMessage[];
-}
-
-export type StepStatus =
-  | 'pending'
-  | 'in_progress'
-  | 'completed'
-  | 'failed'
-  | 'skipped';
-
-export interface OrchidVerdictRecord {
-  verdict: 'ALLOW' | 'DENY' | 'ASK_USER';
-  rule: string;
-  reason: string;
-}
-
-export interface StepEvidence {
-  files_created: string[];
-  command_exit_codes: number[];
-  test_results?: string;
-  screenshot_path?: string;
-}
-
-export interface ChecklistStep {
-  id: string;
-  title: string;
-  status: StepStatus;
-  depends_on: string[];
-  retry_count: number;
-  max_retries: number;
-  evidence: StepEvidence;
-  orchid_verdict?: OrchidVerdictRecord;
-  error_message?: string;
-  updated_at?: string;
-}
-
-export interface HistoryJump {
-  from_step: string;
-  to_step: string;
-  reason: string;
-  timestamp: string;
-}
-
-export type AgentRunStatus =
-  | 'queued'
-  | 'active'
-  | 'paused'
-  | 'completed'
-  | 'failed'
-  | 'aborted';
-
-export interface AgentRunRecord {
-  id: string;
-  task_prompt: string;
-  title: string;
-  workspace_name: string;
-  project_folder: string;
-  status: AgentRunStatus;
-  current_step_id: string;
-  completed_steps: number;
-  total_steps: number;
-  created_at: string;
-  updated_at: string;
-  last_error?: string;
-  summary?: string;
+  model?: string;
+  total_tokens?: { input: number; output: number };
 }
 
 export interface WorkspaceFile {
   name: string;
   path: string;
+  relative_path?: string;
+  absolute_path?: string;
+  is_directory?: boolean;
   mime_type: string;
   size: string;
+  size_formatted?: string;
   size_bytes?: number;
-  modified_at?: string;
-}
-
-export interface JobRecord {
-  job_id: string;
-  command: string;
-  pid: number;
-  cwd: string;
-  started_at: string;
-  status: 'running' | 'completed' | 'failed' | 'terminated';
-  exit_code?: number;
-  log_snippet?: string;
-}
-
-export interface OrchidEvaluation {
-  verdict: 'ALLOW' | 'DENY' | 'ASK_USER';
-  rule_name: string;
-  reason: string;
-  action_type: string;
-  action_target: string;
-  timestamp: string;
-}
-
-export interface PendingApproval {
-  id: string;
-  tool_name: string;
-  rule_name: string;
-  reason: string;
-  payload: any;
-  created_at: string;
+  modified_at?: string | number;
 }
 
 export interface ApiKeySlot {
@@ -160,4 +90,25 @@ export interface SystemTelemetry {
   disk_total_gb: number;
   uptime: string;
   timestamp: string;
+}
+
+export interface MemoryLobe {
+  id: string;
+  name: string;
+  filename: string;
+  description: string;
+  path: string;
+  size: number;
+  line_count: number;
+  entry_count: number;
+  updated_at: string;
+}
+
+export interface MemorySearchResult {
+  lobe: string;
+  lobe_name: string;
+  filename: string;
+  section: string;
+  line_number: number;
+  text: string;
 }

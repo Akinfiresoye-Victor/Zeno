@@ -13,6 +13,7 @@ import subprocess
 from urllib.parse import urlparse
 import webbrowser
 
+from zeno.engine.jobs import get_windows_subprocess_kwargs
 from zeno.settings import APP_ALLOWLIST
 
 # App command mapping per operating system
@@ -85,10 +86,15 @@ def open_app(name: str) -> str:
 
     if current_os == "Windows":
         try:
-            if hasattr(os, "startfile"):
-                os.startfile(str(app_target))  # type: ignore[attr-defined]
+            if str(app_target).lower().endswith((".cmd", ".bat")):
+                command = ["cmd.exe", "/c", str(app_target)]
             else:
-                subprocess.Popen([str(app_target)], shell=False)
+                command = [str(app_target)]
+            subprocess.Popen(
+                command,
+                shell=False,
+                **get_windows_subprocess_kwargs(),
+            )
             return f"Launched {name} on Windows."
         except Exception as exc:
             return f"Failed to launch {name} on Windows: {exc}"

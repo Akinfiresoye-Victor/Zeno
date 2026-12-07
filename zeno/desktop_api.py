@@ -424,12 +424,15 @@ class ZenoDesktopApi(ProjectsApi):
     # -------------------------------------------------------------------------
     def get_assistant_threads(self, payload: Any = None, *args, **kwargs) -> list[dict[str, Any]]:
         """Return conversational Assistant chat threads."""
-        return [t.to_dict() for t in self.storage.assistant_threads]
+        with self.storage._assistant_threads_lock:
+            return [t.to_dict() for t in self.storage.assistant_threads]
 
     def create_assistant_thread(self, payload: Optional[dict[str, Any]] = None, *args, **kwargs) -> dict[str, Any]:
         """Create a new conversational Assistant thread."""
-        title = (payload or {}).get("title", "New Conversation")
-        thread = self.storage.create_assistant_thread(title=title)
+        options = payload or {}
+        title = options.get("title", "New Conversation")
+        source = "study" if options.get("source") == "study" else "assistant"
+        thread = self.storage.create_assistant_thread(title=title, source=source)
         return thread.to_dict()
 
     def delete_assistant_thread(self, payload: dict[str, Any], *args, **kwargs) -> dict[str, Any]:
@@ -446,7 +449,8 @@ class ZenoDesktopApi(ProjectsApi):
             for t in threads_data
             if isinstance(t, dict) and isinstance(t.get("messages"), list) and len(t["messages"]) > 0
         ]
-        self.storage.assistant_threads = threads
+        with self.storage._assistant_threads_lock:
+            self.storage.assistant_threads = threads
         from zeno.ultra.flags import enabled
         if enabled("debounced_persistence"):
             self._get_ultra_background_runner().schedule(
@@ -456,6 +460,18 @@ class ZenoDesktopApi(ProjectsApi):
             return {"ok": True, "deferred": True}
         self.storage.save_assistant_threads()
         return {"ok": True}
+
+    def update_assistant_thread(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Update a single conversation without replacing unrelated threads."""
+        p = payload if isinstance(payload, dict) else {}
+        thread_id = str(p.get("thread_id") or "")
+        patch = p.get("thread")
+        if not thread_id or not isinstance(patch, dict):
+            return {"ok": False, "error": "Conversation update is missing its id or data"}
+        thread = self.storage.update_assistant_thread(thread_id, patch)
+        if thread is None:
+            return {"ok": False, "error": "Conversation not found"}
+        return {"ok": True, "thread": thread.to_dict()}
 
     def list_project_files(self, payload: Any = None, *args, **kwargs) -> list[dict[str, Any]]:
         """Return workspace directory file listing."""
@@ -2324,7 +2340,7 @@ class ZenoDesktopApi(ProjectsApi):
             if getattr(response, "text", None):
                 if not reply_text:
                     reply_text = response.text
-            elif hasattr(response, "candidates") and response.candidates:
+            elif not reply_text and hasattr(response, "candidates") and response.candidates:
                 candidate = response.candidates[0]
                 if candidate.content and candidate.content.parts:
                     extracted: list[str] = []

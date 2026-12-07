@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import pytest
 
 from zeno.projects.store import ProjectStore
 from zeno.projects.ingestion import ProjectIngestor, chunk_text, is_sensitive, should_exclude, text_chunks
@@ -62,6 +65,47 @@ def test_project_crud_duplicate_export_import() -> None:
         imported = store.import_project(zip_path)
         assert imported["name"] == "Bridge Updated"
         assert store.delete_project(imported["id"])
+
+
+def test_project_database_allows_writes_while_a_reader_is_open() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = ProjectStore(tmp)
+        with store._connect() as reader:
+            reader.execute("BEGIN")
+            reader.execute("SELECT id FROM projects").fetchall()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                project = pool.submit(store.create_project, {"name": "Concurrent write"}).result(timeout=5)
+        assert store.get_project(project["id"])["name"] == "Concurrent write"
+
+
+def test_project_delete_refuses_active_ingestion_and_removes_project_data() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = ProjectStore(tmp)
+        project = store.create_project({"name": "Delete safely"})
+        folder = store.root / project["id"]
+        job = store.create_job(project["id"], "files")
+        store.update_job(job["id"], status="running")
+
+        try:
+            store.delete_project(project["id"])
+            assert False, "active ingestion should prevent project deletion"
+        except ValueError as exc:
+            assert "indexing to finish" in str(exc)
+        assert store.get_project(project["id"])
+        store.update_job(job["id"], status="completed")
+
+        assert store.delete_project(project["id"])
+        assert not folder.exists()
+        assert store.get_project(project["id"]) is None
+        assert store.delete_project(project["id"]) is False
+
+
+def test_project_delete_rejects_empty_and_traversal_ids() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = ProjectStore(tmp)
+        for project_id in ("", str(Path("..") / "outside")):
+            with pytest.raises(ValueError, match="Invalid project ID"):
+                store.delete_project(project_id)
 
 
 def test_folder_upload_job_reports_progress() -> None:

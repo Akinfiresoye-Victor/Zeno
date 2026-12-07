@@ -138,8 +138,11 @@ export const api = {
 
     },
 
-    async createThread(title: string = 'New Conversation'): Promise<AssistantThread> {
-      const bridged = await callBridge('create_assistant_thread', { title });
+    async createThread(
+      title: string = 'New Conversation',
+      source: AssistantThread['source'] = 'assistant',
+    ): Promise<AssistantThread> {
+      const bridged = await callBridge('create_assistant_thread', { title, source });
       if (bridged && bridged.id) return bridged;
 
       const newThread: AssistantThread = {
@@ -148,6 +151,7 @@ export const api = {
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
         messages: [],
+        source,
       };
       // Persist via Express backend
       const existing = await api.assistant.getThreads();
@@ -159,6 +163,40 @@ export const api = {
       });
       await responseJson(response, 'Creating conversation');
       return newThread;
+    },
+
+    async updateThread(threadId: string, thread: AssistantThread): Promise<AssistantThread> {
+      const bridged = await callBridge('update_assistant_thread', { thread_id: threadId, thread });
+      if (bridged !== null) {
+        assertSaved(bridged, 'Updating conversation');
+        if (!bridged.thread || typeof bridged.thread !== 'object') {
+          throw new Error('Updating conversation returned no saved conversation.');
+        }
+        return bridged.thread as AssistantThread;
+      }
+
+      const existing = await api.assistant.getThreads();
+      const index = existing.findIndex((item) => item.id === threadId);
+      if (index < 0) throw new Error('Conversation not found.');
+      const updatedThread = { ...existing[index], ...thread, id: threadId };
+      const updated = existing.map((item, itemIndex) => itemIndex === index ? updatedThread : item);
+      await api.assistant.saveThreads(updated);
+      return updatedThread;
+    },
+
+    async compactConversation(payload: {
+      messages: { role: string; content: string }[];
+      model: string;
+      customApiKey?: string;
+    }): Promise<{ summary?: string; error?: string; warning?: string }> {
+      const bridged = await callBridge('compact_conversation', payload);
+      if (bridged === null) {
+        throw new Error('Conversation compaction is unavailable outside the desktop app.');
+      }
+      if (bridged.error && !bridged.summary) {
+        throw new Error(bridged.error);
+      }
+      return bridged;
     },
 
     async deleteThread(threadId: string): Promise<boolean> {

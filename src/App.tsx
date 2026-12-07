@@ -76,6 +76,7 @@ export default function App() {
   }, [availableModels, activeModel]);
   const [telemetry, setTelemetry] = useState<SystemTelemetry | null>(null);
   const [threads, setThreads] = useState<AssistantThread[]>([]);
+  const [threadsLoaded, setThreadsLoaded] = useState(false);
   const [activeThreadId, setActiveThreadId] = useState<string>('');
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [isStudyImmersive, setIsStudyImmersive] = useState(false);
@@ -137,7 +138,9 @@ export default function App() {
         const loadedThreads = await api.assistant.getThreads();
         const nonEmpty = Array.isArray(loadedThreads)
           ? loadedThreads.filter((t) =>
-              (Array.isArray(t.messages) && t.messages.length > 0) || Boolean(t.project_id)
+              (Array.isArray(t.messages) && t.messages.length > 0)
+              || Boolean(t.project_id)
+              || t.source === 'study'
             )
           : [];
         setThreads(nonEmpty);
@@ -145,6 +148,8 @@ export default function App() {
         setActiveThreadId('');
       } catch (err: any) {
         setStartupError(`Could not load conversations: ${err.message}`);
+      } finally {
+        setThreadsLoaded(true);
       }
 
       try {
@@ -284,6 +289,37 @@ export default function App() {
     }
   };
 
+  const handleCreateStudyThread = async (title: string, projectId: string | null): Promise<AssistantThread> => {
+    const created = await api.assistant.createThread(title, 'study');
+    const thread: AssistantThread = {
+      ...created,
+      source: 'study',
+      project_id: projectId || undefined,
+    };
+    if (projectId) await projectsApi.linkThread(projectId, thread.id);
+    setThreads((current) => [thread, ...current.filter((item) => item.id !== thread.id)]);
+    return thread;
+  };
+
+  const handleUpdateStudyThread = async (thread: AssistantThread): Promise<AssistantThread> => {
+    const saved = await api.assistant.updateThread(thread.id, {
+      ...thread,
+      source: 'study',
+      updated_at: new Date().toISOString(),
+      last_activity: Date.now() / 1000,
+    });
+    setThreads((current) => current.map((item) => item.id === saved.id ? saved : item));
+    return saved;
+  };
+
+  const handleDeleteStudyThread = async (thread: AssistantThread): Promise<void> => {
+    if (thread.project_id) await projectsApi.unlinkThread(thread.project_id, thread.id);
+    if (!await api.assistant.deleteThread(thread.id)) {
+      throw new Error('Conversation could not be found in saved chats.');
+    }
+    setThreads((current) => current.filter((item) => item.id !== thread.id));
+  };
+
   const handleSaveApiKeySlots = async (slots: ApiKeySlot[]) => {
     const saved = await api.settings.saveApiKeys(
       slots.map((s) => ({ id: s.id, provider: s.provider, key: s.key }))
@@ -393,6 +429,11 @@ export default function App() {
               projectId={activeProjectId}
               isImmersive={isStudyImmersive}
               onImmersiveChange={setIsStudyImmersive}
+              threads={threads}
+              threadsLoaded={threadsLoaded}
+              onCreateConversation={handleCreateStudyThread}
+              onUpdateConversation={handleUpdateStudyThread}
+              onDeleteConversation={handleDeleteStudyThread}
             />
           </div>
 

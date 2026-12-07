@@ -11,14 +11,15 @@ import {
   Paperclip,
   PanelLeftClose,
   PanelLeftOpen,
+  Plus,
+  Trash2,
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { marked } from 'marked';
 import { api } from '../services/api';
 import { ScreenshotTargetModal } from '../components/common/ScreenshotTargetModal';
-import { renderStreamingMarkdown, sanitizeMarkdownHtml } from '../utils/markdown';
-import type { AttachedItem, ScreenTarget, WorkspaceFile } from '../types';
+import { renderMarkdown, renderStreamingMarkdown } from '../utils/markdown';
+import type { AssistantMessage, AssistantThread, AttachedItem, ScreenTarget, WorkspaceFile } from '../types';
 import { usePerformanceMode } from '../ui/lite';
 
 const PdfViewer = React.lazy(() => import('../components/common/viewers/PdfViewer'));
@@ -32,8 +33,10 @@ interface StudyResource {
 }
 
 interface StudyMessage {
-  role: 'user' | 'assistant';
+  id: string;
+  role: 'user' | 'assistant' | 'system';
   content: string;
+  timestamp: string;
   attachments?: AttachedItem[];
 }
 
@@ -46,6 +49,7 @@ interface StudyPaneState {
   recentResources: StudyResource[];
   activePath: string;
   studyReferencePath: string;
+  activeThreadId: string;
   messages: StudyMessage[];
   libraryOpen: boolean;
   libraryWidth: number;
@@ -57,11 +61,19 @@ interface StudyPageProps {
   projectId: string | null;
   isImmersive: boolean;
   onImmersiveChange: (enabled: boolean) => void;
+  threads: AssistantThread[];
+  threadsLoaded: boolean;
+  onCreateConversation: (title: string, projectId: string | null) => Promise<AssistantThread>;
+  onUpdateConversation: (thread: AssistantThread) => Promise<AssistantThread>;
+  onDeleteConversation: (thread: AssistantThread) => Promise<void>;
 }
 
 type StudyFileData = Awaited<ReturnType<typeof api.files.readFileBase64>>;
 
 const STORAGE_KEY = 'zeno-study-session';
+const COMPACT_MESSAGE_THRESHOLD = 30;
+const RECENT_MESSAGE_COUNT = 10;
+const SUMMARY_PREFIX = '[Conversation Summary]';
 const MIN_SPLIT = 0.2;
 const MAX_SPLIT = 0.8;
 const MAX_STUDY_ATTACHMENT_BYTES = 15 * 1024 * 1024;
@@ -89,6 +101,7 @@ const emptyPane = (id: StudyPaneState['id']): StudyPaneState => ({
   recentResources: [],
   activePath: '',
   studyReferencePath: '',
+  activeThreadId: '',
   messages: [],
   libraryOpen: false,
   libraryWidth: 200,
@@ -144,16 +157,19 @@ function readStoredPanes(): { panes: StudyPaneState[]; split: boolean; splitRati
           recentResources,
           activePath,
           studyReferencePath: typeof pane.studyReferencePath === 'string' ? pane.studyReferencePath : '',
+          activeThreadId: typeof pane.activeThreadId === 'string' ? pane.activeThreadId : '',
           libraryOpen: typeof pane.libraryOpen === 'boolean' ? pane.libraryOpen : Boolean(activePath),
           libraryWidth: typeof pane.libraryWidth === 'number'
             ? Math.max(140, Math.min(420, pane.libraryWidth))
             : 200,
           messages: Array.isArray(pane.messages)
-            ? pane.messages.slice(-20).filter((message: StudyMessage) =>
+            ? pane.messages.filter((message: StudyMessage) =>
                 (message.role === 'user' || message.role === 'assistant') &&
                 typeof message.content === 'string',
-              ).map((message: StudyMessage) => ({
+              ).map((message: StudyMessage, index: number) => ({
                 ...message,
+                id: typeof message.id === 'string' ? message.id : `legacy-study-${pane.id}-${index}`,
+                timestamp: typeof message.timestamp === 'string' ? message.timestamp : new Date().toISOString(),
                 attachments: Array.isArray(message.attachments)
                   ? message.attachments.filter((attachment) =>
                       attachment && typeof attachment.id === 'string'
@@ -177,6 +193,52 @@ function readStoredPanes(): { panes: StudyPaneState[]; split: boolean; splitRati
   } catch {
     return { panes: [emptyPane('left'), emptyPane('right')], split: false, splitRatio: 0.5 };
   }
+}
+
+function studyMessagesFromThread(messages: AssistantMessage[]): StudyMessage[] {
+  return messages
+    .filter((message) =>
+      (message.role === 'user' || message.role === 'assistant' || message.role === 'system')
+      && typeof message.content === 'string',
+    )
+    .map((message) => ({
+      id: message.id,
+      role: message.role === 'user' ? 'user' : message.role === 'system' ? 'system' : 'assistant',
+      content: message.content,
+      timestamp: message.timestamp,
+      attachments: Array.isArray(message.attachments)
+        ? message.attachments.map(({ id, name, type, size }) => ({ id, name, type, size }))
+        : [],
+    }));
+}
+
+function assistantMessagesFromStudy(messages: StudyMessage[]): AssistantMessage[] {
+  return messages.map((message) => ({
+    id: message.id,
+    role: message.role,
+    content: message.content,
+    timestamp: message.timestamp,
+    attachments: (message.attachments || []).map(({ id, name, type, size }) => ({ id, name, type, size })),
+  }));
+}
+
+function studyHistory(messages: StudyMessage[]): { role: string; content: string }[] {
+  const recent = messages.slice(-RECENT_MESSAGE_COUNT);
+  const summary = messages.find((message) => message.content.startsWith(SUMMARY_PREFIX));
+  const history = summary && !recent.some((message) => message.id === summary.id)
+    ? [summary, ...recent]
+    : recent;
+  return history.map((message) => ({
+    role: message.role === 'user' ? 'user' : 'assistant',
+    content: message.content,
+  }));
+}
+
+function studyConversationTitle(messages: StudyMessage[]): string {
+  const firstUserMessage = messages.find((message) => message.role === 'user')?.content;
+  const title = firstUserMessage?.replace(/\s+/g, ' ').trim();
+  if (!title) return 'New Study Conversation';
+  return title.length > 64 ? `${title.slice(0, 61)}...` : title;
 }
 
 function getStudyResources(files: WorkspaceFile[]): StudyResource[] {
@@ -215,7 +277,7 @@ function readBrowserFile(file: File, asDataUrl: boolean): Promise<string> {
 }
 
 function renderStudyAnswer(content: string): string {
-  return sanitizeMarkdownHtml(marked.parse(content) as string);
+  return renderMarkdown(content);
 }
 
 // Scoped under .study. Every theme token has a fallback so a missing variable
@@ -283,6 +345,13 @@ position:relative;display:flex;width:100%;height:100%;min-width:0;flex-direction
 
 /* ---- ask mode ---- */
 .study-chat{display:flex;min-width:0;min-height:0;flex:1;flex-direction:column}
+.study-chat-toolbar{display:flex;align-items:center;gap:6px;padding:8px 12px;border-bottom:1px solid var(--st-line)}
+.study-chat-toolbar select{min-width:0;flex:1;padding:5px 8px;border:1px solid var(--st-line);border-radius:5px;background:var(--st-bg);color:var(--st-text);font-family:inherit;font-size:12px}
+.study-chat-toolbar select option{background:var(--st-bg);color:var(--st-text)}
+.study-chat-tool{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:30px;padding:0 9px;border:1px solid var(--st-line);border-radius:5px;background:transparent;color:var(--st-text-2);font:inherit;font-size:11.5px;white-space:nowrap;cursor:pointer}
+.study-chat-tool:hover{background:var(--st-s2);color:var(--st-text)}
+.study-chat-tool:disabled{opacity:.4;cursor:not-allowed}
+.study-chat-tool.danger:hover{color:#ff5a98}
 .study-source{display:flex;align-items:center;gap:10px;padding:8px 14px;border-bottom:1px solid var(--st-line);color:var(--st-text-3);font-size:12px}
 .study-source select{min-width:0;flex:1;padding:4px 2px;border:0;border-bottom:1px solid var(--st-line-strong);background:transparent;color:var(--st-text);font-family:inherit;font-size:12.5px;cursor:pointer}
 .study-source select option{background:var(--st-bg);color:var(--st-text)}
@@ -293,6 +362,8 @@ position:relative;display:flex;width:100%;height:100%;min-width:0;flex-direction
 .study-message.user{align-self:flex-end;padding:8px 12px;border-radius:6px;background:var(--st-s2)}
 .study-message.assistant{align-self:flex-start;white-space:normal}
 .study-message.assistant a{color:var(--st-text);text-decoration:underline;text-underline-offset:2px}
+.study .katex-display{display:block;max-width:100%;margin:.65em 0;overflow-x:auto;overflow-y:hidden;text-align:center}
+.study .katex math{font-size:1.04em}
 .study-working{display:flex;align-items:center;gap:8px;color:var(--st-text-2)}
 .study-dot{width:6px;height:6px;border-radius:50%;background:#ff5a1f;animation:study-pulse 1.6s ease-in-out infinite}
 @keyframes study-pulse{0%,100%{opacity:1}50%{opacity:.35}}
@@ -341,11 +412,30 @@ const StudyPane: React.FC<{
   activeModel: string;
   apiKey: string;
   projectId: string | null;
+  threads: AssistantThread[];
+  threadsLoaded: boolean;
+  onCreateConversation: (title: string, projectId: string | null) => Promise<AssistantThread>;
+  onUpdateConversation: (thread: AssistantThread) => Promise<AssistantThread>;
+  onDeleteConversation: (thread: AssistantThread) => Promise<void>;
   referenceResources: StudyResource[];
   inheritedResource: StudyResource | null;
   trailing?: React.ReactNode;
   onChange: (id: StudyPaneState['id'], patch: Partial<StudyPaneState>) => void;
-}> = ({ pane, activeModel, apiKey, projectId, referenceResources, inheritedResource, trailing, onChange }) => {
+}> = ({
+  pane,
+  activeModel,
+  apiKey,
+  projectId,
+  threads,
+  threadsLoaded,
+  onCreateConversation,
+  onUpdateConversation,
+  onDeleteConversation,
+  referenceResources,
+  inheritedResource,
+  trailing,
+  onChange,
+}) => {
   const [fileData, setFileData] = useState<StudyFileData | null>(null);
   const [loadedPath, setLoadedPath] = useState('');
   const [referenceData, setReferenceData] = useState<StudyFileData | null>(null);
@@ -400,6 +490,8 @@ const StudyPane: React.FC<{
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const selected = pane.resources.find((resource) => resource.path === pane.activePath) || null;
+  const activeThread = threads.find((thread) => thread.id === pane.activeThreadId) || null;
+  const conversationList = threads;
   const displayedResources = pane.folderOpened ? pane.resources : pane.recentResources;
   const studySource = pane.studyReferencePath === '__none__'
     ? null
@@ -481,8 +573,8 @@ const StudyPane: React.FC<{
   }, [pane.messages, isSending]);
 
   useEffect(() => {
-    if (!isUltra) return;
-    const streamThreadId = `study-${pane.id}`;
+    if (!isUltra || !pane.activeThreadId) return;
+    const streamThreadId = pane.activeThreadId;
     const handleStream = (event: Event) => {
       const detail = (event as CustomEvent<{ threadId?: string; type?: string; text?: string }>).detail;
       if (detail?.threadId !== streamThreadId || !streamActiveRef.current) return;
@@ -512,9 +604,39 @@ const StudyPane: React.FC<{
       if (streamTimerRef.current !== null) window.clearTimeout(streamTimerRef.current);
       streamTimerRef.current = null;
     };
-  }, [pane.id, isUltra]);
+  }, [pane.activeThreadId, isUltra]);
 
   const setMode = (mode: StudyPaneState['mode']) => onChange(pane.id, { mode });
+
+  const selectConversation = (threadId: string) => {
+    const thread = threads.find((item) => item.id === threadId);
+    onChange(pane.id, {
+      activeThreadId: thread?.id || '',
+      messages: thread ? studyMessagesFromThread(thread.messages || []) : [],
+    });
+    setSendError('');
+  };
+
+  const createConversation = async () => {
+    try {
+      const thread = await onCreateConversation('New Study Conversation', projectId);
+      onChange(pane.id, { activeThreadId: thread.id, messages: [] });
+      setSendError('');
+    } catch (error) {
+      setSendError(error instanceof Error ? error.message : 'Could not create a saved study conversation.');
+    }
+  };
+
+  const deleteConversation = async () => {
+    if (!activeThread || isSending || !window.confirm(`Delete “${activeThread.title}”? This cannot be undone.`)) return;
+    try {
+      await onDeleteConversation(activeThread);
+      onChange(pane.id, { activeThreadId: '', messages: [] });
+      setSendError('');
+    } catch (error) {
+      setSendError(error instanceof Error ? error.message : 'Could not delete the conversation.');
+    }
+  };
 
   const openFolder = async () => {
     try {
@@ -768,7 +890,7 @@ const StudyPane: React.FC<{
   const sendMessage = async (event: React.FormEvent) => {
     event.preventDefault();
     const message = draft.trim();
-    if ((!message && !attachments.length) || folderAttachmentError || isSending || sendPreparationLockRef.current
+    if (!threadsLoaded || (!message && !attachments.length) || folderAttachmentError || isSending || sendPreparationLockRef.current
       || (isReadingAttachment && !isUltra) || isCapturingScreen
       || (attachments.length === 0 && studySource && (isReferenceLoading || !studySourceText))) return;
     const waitForPreparation = isUltra && attachments.some((attachment) => attachment.status === 'preparing');
@@ -793,16 +915,29 @@ const StudyPane: React.FC<{
       return;
     }
     const userMessage: StudyMessage = {
+      id: `study-message-${Date.now()}`,
       role: 'user',
       content: message || 'Please review the attached material.',
+      timestamp: new Date().toISOString(),
       attachments: outgoingAttachments,
     };
-    const nextMessages = [...pane.messages, userMessage].slice(-20);
-    onChange(pane.id, { messages: nextMessages });
-    setDraft('');
     setIsSending(true);
     setSendError('');
+    let receivedReply = false;
     try {
+      let thread = activeThread;
+      if (!thread) thread = await onCreateConversation(studyConversationTitle([userMessage]), projectId);
+
+      const nextMessages = [...pane.messages, userMessage];
+      onChange(pane.id, { activeThreadId: thread.id, messages: nextMessages });
+      setDraft('');
+      thread = await onUpdateConversation({
+        ...thread,
+        source: 'study',
+        title: thread.messages.length === 0 ? studyConversationTitle(nextMessages) : thread.title,
+        messages: assistantMessagesFromStudy(nextMessages),
+      });
+
       const reference = studySource
         ? {
             name: studySource.name,
@@ -816,7 +951,7 @@ const StudyPane: React.FC<{
       setStreamPreview('');
       const response = await api.assistant.sendMessage({
         message: userMessage.content,
-        history: pane.messages.slice(-10).map(({ role, content }) => ({ role, content })),
+      history: studyHistory(pane.messages),
         model: activeModel,
         thinkingLevel: 'Medium',
         customApiKey: apiKey,
@@ -824,22 +959,62 @@ const StudyPane: React.FC<{
         toolsEnabled: true,
         pinnedTools: webResearchEnabled ? ['web_search'] : [],
         attachments: outgoingAttachments,
-        threadId: `study-${pane.id}`,
-        projectId: projectId || undefined,
+        threadId: thread.id,
+        projectId: thread.project_id || projectId || undefined,
         studyContext: reference,
       });
+      receivedReply = true;
       streamActiveRef.current = false;
       streamTextRef.current = '';
       setStreamPreview('');
       if (streamTimerRef.current !== null) window.clearTimeout(streamTimerRef.current);
       streamTimerRef.current = null;
       updateAttachments([]);
-      const assistantMessage: StudyMessage = { role: 'assistant', content: response.reply };
+      const assistantMessage: StudyMessage = {
+        id: `study-message-${Date.now()}`,
+        role: 'assistant',
+        content: response.reply,
+        timestamp: new Date().toISOString(),
+      };
+      const fullMessages = [...nextMessages, assistantMessage];
       onChange(pane.id, {
-        messages: [...nextMessages, assistantMessage].slice(-20),
+        messages: fullMessages,
       });
+      thread = await onUpdateConversation({
+        ...thread,
+        source: 'study',
+        messages: assistantMessagesFromStudy(fullMessages),
+      });
+      if (fullMessages.length >= COMPACT_MESSAGE_THRESHOLD) {
+        setSendStatus('Compacting earlier conversation context');
+        const olderMessages = fullMessages.slice(0, -RECENT_MESSAGE_COUNT);
+        const compacted = await api.assistant.compactConversation({
+          messages: assistantMessagesFromStudy(olderMessages).map(({ role, content }) => ({ role, content })),
+          model: activeModel,
+          customApiKey: apiKey,
+        });
+        if (compacted.error || !compacted.summary?.trim()) {
+          throw new Error(compacted.error || 'The conversation summary was empty.');
+        }
+        const summaryMessage: StudyMessage = {
+          id: `study-summary-${Date.now()}`,
+          role: 'system',
+          content: `${SUMMARY_PREFIX}\n${compacted.summary.trim()}`,
+          timestamp: new Date().toISOString(),
+        };
+        const compactedMessages = [summaryMessage, ...fullMessages.slice(-RECENT_MESSAGE_COUNT)];
+        onChange(pane.id, { messages: compactedMessages });
+        await onUpdateConversation({
+          ...thread,
+          source: 'study',
+          messages: assistantMessagesFromStudy(compactedMessages),
+        });
+      }
     } catch (error) {
-      setSendError(error instanceof Error ? error.message : 'Thistle could not answer this question.');
+      const detail = error instanceof Error ? error.message : 'Unexpected error.';
+      setSendError(receivedReply
+        ? `The answer was received, but the conversation could not be saved or compacted: ${detail}`
+        : `Thistle could not answer this question: ${detail}`);
     } finally {
       streamActiveRef.current = false;
       streamTextRef.current = '';
@@ -1040,6 +1215,38 @@ const StudyPane: React.FC<{
       </div>
 
       <div className={`study-chat ${pane.mode !== 'chat' ? 'hidden' : ''}`}>
+        <div className="study-chat-toolbar">
+          <select
+            value={pane.activeThreadId}
+            onChange={(event) => selectConversation(event.target.value)}
+            disabled={!threadsLoaded || isSending}
+            aria-label="Saved conversations"
+          >
+            <option value="">Select a saved conversation</option>
+            {conversationList.map((thread) => (
+              <option key={thread.id} value={thread.id}>{thread.title || 'Untitled conversation'}</option>
+            ))}
+          </select>
+          <button
+            className="study-chat-tool"
+            type="button"
+            onClick={() => void createConversation()}
+            disabled={!threadsLoaded || isSending}
+            title="Create a saved conversation"
+          >
+            <Plus size={14} /> New
+          </button>
+          <button
+            className="study-chat-tool danger"
+            type="button"
+            onClick={() => void deleteConversation()}
+            disabled={!activeThread || isSending}
+            aria-label="Delete selected conversation"
+            title="Delete selected conversation"
+          >
+            <Trash2 size={14} />
+          </button>
+        </div>
         <label className="study-source">
           <span>Answer using</span>
           <select
@@ -1063,8 +1270,8 @@ const StudyPane: React.FC<{
             </div>
           )}
           {pane.messages.map((message, index) => (
-            <div className={`study-message ${message.role}`} key={`${index}-${message.role}`}>
-              {message.role === 'assistant'
+            <div className={`study-message ${message.role === 'user' ? 'user' : 'assistant'}`} key={message.id || `${index}-${message.role}`}>
+              {message.role !== 'user'
                 ? <div className="markdown-content study-answer" dangerouslySetInnerHTML={{ __html: renderStudyAnswer(message.content) }} />
                 : message.content}
                 {message.attachments && message.attachments.length > 0 && (
@@ -1235,6 +1442,11 @@ export const StudyPage: React.FC<StudyPageProps> = ({
   projectId,
   isImmersive,
   onImmersiveChange,
+  threads,
+  threadsLoaded,
+  onCreateConversation,
+  onUpdateConversation,
+  onDeleteConversation,
 }) => {
   const initial = useMemo(readStoredPanes, []);
   const [panes, setPanes] = useState(initial.panes);
@@ -1242,9 +1454,48 @@ export const StudyPage: React.FC<StudyPageProps> = ({
   const [splitRatio, setSplitRatio] = useState(initial.splitRatio);
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
   const [modeError, setModeError] = useState('');
+  const [studyChatsReady, setStudyChatsReady] = useState(false);
+  const migrationStartedRef = useRef(false);
   const panesRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
+    if (!threadsLoaded || migrationStartedRef.current) return;
+    migrationStartedRef.current = true;
+    const migrateStudyChats = async () => {
+      try {
+        for (const pane of panes) {
+          let thread = threads.find((item) => item.id === pane.activeThreadId);
+          if (!thread && pane.messages.length > 0) {
+            thread = await onCreateConversation(studyConversationTitle(pane.messages), projectId);
+            thread = await onUpdateConversation({
+              ...thread,
+              source: 'study',
+              messages: assistantMessagesFromStudy(pane.messages),
+            });
+          }
+          setPanes((current) => current.map((item) =>
+            item.id === pane.id
+              ? {
+                  ...item,
+                  activeThreadId: thread?.id || '',
+                  messages: thread ? studyMessagesFromThread(thread.messages || []) : [],
+                }
+              : item,
+          ));
+        }
+        setStudyChatsReady(true);
+      } catch (error) {
+        setModeError(error instanceof Error
+          ? `Could not restore the previous study chat: ${error.message}`
+          : 'Could not restore the previous study chat.');
+        if (!panes.some((pane) => pane.messages.length > 0)) setStudyChatsReady(true);
+      }
+    };
+    void migrateStudyChats();
+  }, [threadsLoaded]);
+
+  useEffect(() => {
+    if (!studyChatsReady) return;
     try {
       const persisted = panes.map(({
         id,
@@ -1254,7 +1505,7 @@ export const StudyPage: React.FC<StudyPageProps> = ({
         recentResources,
         activePath,
         studyReferencePath,
-        messages,
+        activeThreadId,
         libraryOpen,
         libraryWidth,
       }) => ({
@@ -1265,24 +1516,15 @@ export const StudyPage: React.FC<StudyPageProps> = ({
         recentResources: recentResources.slice(0, 12),
         activePath,
         studyReferencePath,
+        activeThreadId,
         libraryOpen,
         libraryWidth,
-        messages: messages.slice(-20).map((message) => ({
-          role: message.role,
-          content: message.content.slice(0, 6000),
-          attachments: (message.attachments || []).map(({ id, name, type, size }) => ({
-            id,
-            name,
-            type,
-            size,
-          })),
-        })),
       }));
       localStorage.setItem(STORAGE_KEY, JSON.stringify({ panes: persisted, split: isSplit, splitRatio }));
     } catch (error) {
       console.warn('Could not persist study workspace:', error);
     }
-  }, [panes, isSplit, splitRatio]);
+  }, [panes, isSplit, splitRatio, studyChatsReady]);
 
   useEffect(() => {
     panes.forEach((pane) => {
@@ -1395,6 +1637,11 @@ export const StudyPage: React.FC<StudyPageProps> = ({
           activeModel={activeModel}
           apiKey={apiKey}
           projectId={projectId}
+          threads={threads}
+          threadsLoaded={threadsLoaded}
+          onCreateConversation={onCreateConversation}
+          onUpdateConversation={onUpdateConversation}
+          onDeleteConversation={onDeleteConversation}
           referenceResources={referenceResources}
           inheritedResource={rightResource}
           trailing={isSplit ? undefined : trailing}
@@ -1434,6 +1681,11 @@ export const StudyPage: React.FC<StudyPageProps> = ({
               activeModel={activeModel}
               apiKey={apiKey}
               projectId={projectId}
+              threads={threads}
+              threadsLoaded={threadsLoaded}
+              onCreateConversation={onCreateConversation}
+              onUpdateConversation={onUpdateConversation}
+              onDeleteConversation={onDeleteConversation}
               referenceResources={referenceResources}
               inheritedResource={leftResource}
               trailing={trailing}

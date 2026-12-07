@@ -87,6 +87,7 @@ export interface AssistantThread {
   model?: string;
   total_tokens?: { input: number; output: number };
   project_id?: string;
+  source?: 'assistant' | 'study';
 }
 
 export interface WorkspaceFile {

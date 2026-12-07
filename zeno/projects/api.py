@@ -240,10 +240,15 @@ class ProjectsApi:
         thread_id = str(p.get("thread_id") or "")
         store.link_thread(project_id, thread_id)
         storage = getattr(self, "storage", None)
-        thread = storage.get_assistant_thread(thread_id) if storage else None
-        if thread:
-            thread.project_id = project_id
-            storage.save_assistant_threads()
+        if storage:
+            updater = getattr(storage, "update_assistant_thread", None)
+            if updater:
+                updater(thread_id, {"project_id": project_id})
+            else:
+                thread = storage.get_assistant_thread(thread_id)
+                if thread:
+                    thread.project_id = project_id
+                    storage.save_assistant_threads()
         return {"ok": True}
 
     def projects_thread_unlink(self, payload: Any = None, *args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -271,8 +276,12 @@ class ProjectsApi:
         thread = storage.get_assistant_thread(thread_id) if storage else None
         if not thread or not title:
             return {"ok": False, "error": "Conversation or title is missing"}
-        thread.title = title
-        storage.save_assistant_threads()
+        updater = getattr(storage, "update_assistant_thread", None)
+        if updater:
+            thread = updater(thread_id, {"title": title})
+        else:
+            thread.title = title
+            storage.save_assistant_threads()
         return {"ok": True, "thread": thread.to_dict()}
 
     def projects_native_files(self, payload: Any = None, *args: Any, **kwargs: Any) -> dict[str, Any]:

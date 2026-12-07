@@ -16,6 +16,7 @@ import json
 import logging
 from pathlib import Path
 import shutil
+import threading
 import time
 from typing import Any, Optional
 
@@ -48,6 +49,7 @@ class AssistantThread:
     model: str = "gemini-2.5-flash"
     total_tokens: dict[str, int] = field(default_factory=lambda: {"input": 0, "output": 0})
     project_id: Optional[str] = None
+    source: str = "assistant"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -103,6 +105,7 @@ class StorageManager:
 
     def __init__(self):
         self._ensure_migration()
+        self._assistant_threads_lock = threading.RLock()
         self.assistant_threads: list[AssistantThread] = self._load_assistant_threads()
         self.agent_runs: list[AgentRunRecord] = self._load_agent_runs()
         self.max_concurrent_runs: int = 1
@@ -219,7 +222,8 @@ class StorageManager:
 
     def save_assistant_threads(self) -> None:
         try:
-            atomic_write_json(ASSISTANT_CHATS_PATH, [t.to_dict() for t in self.assistant_threads])
+            with self._assistant_threads_lock:
+                atomic_write_json(ASSISTANT_CHATS_PATH, [t.to_dict() for t in self.assistant_threads])
         except Exception as exc:
             logger.error("Failed to save assistant_chats.json: %s", exc)
             raise
@@ -240,20 +244,39 @@ class StorageManager:
                 return t
         return None
 
-    def create_assistant_thread(self, title: str = "New Chat") -> AssistantThread:
-        tid = f"thread-{int(time.time() * 1000)}"
-        thread = AssistantThread(id=tid, title=title)
-        self.assistant_threads.insert(0, thread)
-        self.save_assistant_threads()
-        return thread
+    def create_assistant_thread(self, title: str = "New Chat", source: str = "assistant") -> AssistantThread:
+        with self._assistant_threads_lock:
+            thread_id = f"thread-{int(time.time() * 1000)}"
+            suffix = 1
+            while any(existing.id == thread_id for existing in self.assistant_threads):
+                thread_id = f"thread-{int(time.time() * 1000)}-{suffix}"
+                suffix += 1
+            thread = AssistantThread(id=thread_id, title=title, source=source)
+            self.assistant_threads.insert(0, thread)
+            self.save_assistant_threads()
+            return thread
 
     def delete_assistant_thread(self, thread_id: str) -> bool:
-        initial_len = len(self.assistant_threads)
-        self.assistant_threads = [t for t in self.assistant_threads if t.id != thread_id]
-        if len(self.assistant_threads) != initial_len:
-            self.save_assistant_threads()
-            return True
-        return False
+        with self._assistant_threads_lock:
+            initial_len = len(self.assistant_threads)
+            self.assistant_threads = [t for t in self.assistant_threads if t.id != thread_id]
+            if len(self.assistant_threads) != initial_len:
+                self.save_assistant_threads()
+                return True
+            return False
+
+    def update_assistant_thread(self, thread_id: str, patch: dict[str, Any]) -> Optional[AssistantThread]:
+        allowed = {"title", "messages", "last_activity", "updated_at", "model", "total_tokens", "project_id", "source"}
+        clean_patch = {key: value for key, value in patch.items() if key in allowed}
+        with self._assistant_threads_lock:
+            for index, current in enumerate(self.assistant_threads):
+                if current.id != thread_id:
+                    continue
+                updated = AssistantThread.from_dict({**current.to_dict(), **clean_patch})
+                self.assistant_threads[index] = updated
+                self.save_assistant_threads()
+                return updated
+        return None
 
     # -------------------------------------------------------------------------
     # Agent Run Queue Methods

@@ -86,6 +86,8 @@ interface AssistantPageProps {
 
 const PASTE_LINE_THRESHOLD = 50;
 const AUTO_COMPACT_MESSAGE_THRESHOLD = 30;
+const RECENT_COMPACTION_MESSAGES = 10;
+const COMPACTION_SUMMARY_PREFIX = '[Conversation Summary]';
 
 const SUGGESTIONS = [
   'Summarize a file from my Documents folder',
@@ -206,6 +208,7 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
   attachmentsRef.current = attachments;
   const preparationPromisesRef = useRef(new Map<string, Promise<void>>());
   const retryPreparationRef = useRef(new Map<string, () => void>());
+  const compactingThreadsRef = useRef(new Set<string>());
   const sendPreparationLockRef = useRef(false);
   const performanceMode = usePerformanceMode();
   const isUltra = performanceMode === 'ultra';
@@ -467,45 +470,54 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
     autoResize();
   }, [inputText, autoResize]);
 
-  // Auto-compact: trigger compaction when thread reaches threshold
+  // Compact older turns repeatedly, retaining a summary and the latest ten messages.
   useEffect(() => {
     if (!currentThread || !currentThread.messages) return;
-    const msgCount = currentThread.messages.length;
-    // Only compact when messages cross the threshold, and not already compacted recently
-    if (msgCount >= AUTO_COMPACT_MESSAGE_THRESHOLD) {
-      const alreadyCompacted = currentThread.messages.some(
-        (m) => m.role === 'system' && m.content.startsWith('[Conversation Summary]')
-      );
-      if (!alreadyCompacted) {
-        // Fire-and-forget auto compaction
-        (async () => {
-          try {
-            if (window.pywebview?.api?.compact_conversation) {
-              const result = await window.pywebview.api.compact_conversation({
-                messages: currentThread.messages.slice(0, -10),
-                model: activeModel,
-                customApiKey: apiKey,
-              });
-              if (result && result.summary && !result.error) {
-                const summaryMsg: AssistantMessage = {
-                  id: `msg-compact-${Date.now()}`,
-                  role: 'system',
-                  content: `[Conversation Summary]\n${result.summary}`,
-                  timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                };
-                // Replace old messages with summary + recent messages
-                const recentMessages = currentThread.messages.slice(-10);
-                currentThread.messages = [summaryMsg, ...recentMessages];
-                await api.assistant.saveThreads(threads);
-              }
-            }
-          } catch (err) {
-            console.error('Failed to compact or save conversation:', err);
-          }
-        })();
+    const snapshot = currentThread.messages;
+    if (
+      snapshot.length < AUTO_COMPACT_MESSAGE_THRESHOLD
+      || compactingThreadsRef.current.has(currentThread.id)
+    ) return;
+
+    const threadId = currentThread.id;
+    const olderMessages = snapshot.slice(0, -RECENT_COMPACTION_MESSAGES);
+    const recentMessages = snapshot.slice(-RECENT_COMPACTION_MESSAGES);
+    if (olderMessages.length < 2) return;
+    compactingThreadsRef.current.add(threadId);
+
+    void (async () => {
+      try {
+        const result = await api.assistant.compactConversation({
+          messages: olderMessages.map(({ role, content }) => ({ role, content })),
+          model: activeModel,
+          customApiKey: apiKey,
+        });
+        if (!result.summary?.trim()) throw new Error('The conversation summary was empty.');
+
+        const newerMessages = currentThread.messages.length > snapshot.length
+          ? currentThread.messages.slice(snapshot.length)
+          : [];
+        const compactedMessages = [
+          {
+            id: `msg-compact-${Date.now()}`,
+            role: 'system' as const,
+            content: `${COMPACTION_SUMMARY_PREFIX}\n${result.summary.trim()}`,
+            timestamp: new Date().toISOString(),
+          },
+          ...recentMessages,
+          ...newerMessages,
+        ];
+        currentThread.messages = compactedMessages;
+        currentThread.updated_at = new Date().toISOString();
+        await api.assistant.updateThread(threadId, currentThread);
+        onUpdateThreads?.(threads.map((thread) => thread.id === threadId ? currentThread : thread));
+      } catch (err) {
+        console.error('Failed to compact or save conversation:', err);
+      } finally {
+        compactingThreadsRef.current.delete(threadId);
       }
-    }
-  }, [currentThread?.messages?.length]);
+    })();
+  }, [currentThread?.id, currentThread?.messages?.length]);
 
   const handleCopy = (id: string, text: string) => {
     navigator.clipboard.writeText(text);
@@ -611,7 +623,15 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
-      const history = updatedMessages.slice(0, -1).slice(-10).map((m) => ({
+      const previousMessages = updatedMessages.slice(0, -1);
+      const recentMessages = previousMessages.slice(-RECENT_COMPACTION_MESSAGES);
+      const summaryMessage = previousMessages.find(
+        (m) => m.role === 'system' && m.content.startsWith(COMPACTION_SUMMARY_PREFIX),
+      );
+      const historyMessages = summaryMessage && !recentMessages.some((message) => message.id === summaryMessage.id)
+        ? [summaryMessage, ...recentMessages]
+        : recentMessages;
+      const history = historyMessages.map((m) => ({
         role: m.role === 'user' ? 'user' : 'assistant',
         content: m.content,
       }));

@@ -312,6 +312,26 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ isActive, onOpenChat
     }
   };
 
+  const deleteSelected = async () => {
+    if (!selected) return;
+    const confirmed = window.confirm(
+      `Delete "${selected.name}" and its stored project files? Original linked folders will not be deleted. This cannot be undone.`,
+    );
+    if (!confirmed) return;
+    try {
+      const result = await projectsApi.delete(selected.id);
+      if (!result.ok) throw new Error('Project could not be found or deleted.');
+      setProjects((current) => current.filter((project) => project.id !== selected.id));
+      setSelectedId(null);
+      localStorage.removeItem('zeno-last-project');
+      setKnowledge([]);
+      setProjectThreads([]);
+      setToast('Project deleted');
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : 'Could not delete project');
+    }
+  };
+
   const addFiles = async () => {
     if (!selected) return;
     try {
@@ -382,6 +402,15 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ isActive, onOpenChat
               >
                 <Star size={14} strokeWidth={1.75} className={selected.starred ? 'pj-star' : ''} />
                 {selected.starred ? 'Starred' : 'Star'}
+              </button>
+              <button
+                className="pj-btn danger"
+                type="button"
+                onClick={() => void deleteSelected()}
+                aria-label={`Delete project ${selected.name}`}
+              >
+                <Trash2 size={14} strokeWidth={1.75} />
+                Delete project
               </button>
               <button className="pj-btn primary" type="button" onClick={() => onOpenChat(selected.id)}>Start a chat</button>
             </div>

@@ -299,6 +299,37 @@ class TestChatAgenticMode(unittest.TestCase):
             self.assertEqual(worker_result, [None])
             self.assertEqual(get_active_project_dir(), root)
 
+    def test_gemini_stream_keeps_text_when_final_chunk_is_empty(self) -> None:
+        class FakeModels:
+            def generate_content_stream(self, **_kwargs):
+                return iter([
+                    SimpleNamespace(text="The streamed answer.", usage_metadata=None, candidates=[]),
+                    SimpleNamespace(
+                        text="",
+                        usage_metadata=None,
+                        candidates=[SimpleNamespace(
+                            content=SimpleNamespace(parts=[]),
+                            grounding_metadata=None,
+                        )],
+                    ),
+                ])
+
+        api = ZenoDesktopApi.__new__(ZenoDesktopApi)
+        models = FakeModels()
+        with patch("google.genai.Client", return_value=SimpleNamespace(models=models)):
+            result = api._execute_gemini_turn(
+                "test-key",
+                "gemini-2.5-flash",
+                "System prompt",
+                [],
+                "Question",
+                [],
+                use_search=False,
+                stream_callback=lambda _text: None,
+            )
+
+        self.assertEqual(result["reply"], "The streamed answer.")
+
 
 if __name__ == "__main__":
     unittest.main()

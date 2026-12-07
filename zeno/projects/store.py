@@ -28,7 +28,16 @@ class ProjectStore:
         self._lock = threading.RLock()
         if base_dir is None:
             self._migrate_legacy_data()
+        self._configure_database()
         self._init_db()
+
+    def _configure_database(self) -> None:
+        conn = sqlite3.connect(str(self.db_path), timeout=30)
+        try:
+            conn.execute("PRAGMA busy_timeout=30000")
+            conn.execute("PRAGMA journal_mode=WAL")
+        finally:
+            conn.close()
 
     def _migrate_legacy_data(self) -> None:
         legacy_root = (BASE_DIR / "projects").resolve()
@@ -59,16 +68,14 @@ class ProjectStore:
     def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=30)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=30000")
         conn.execute("PRAGMA foreign_keys=ON")
         if enabled("project_wal"):
             try:
-                conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA cache_size=-64000")
                 conn.execute("PRAGMA mmap_size=268435456")
             except sqlite3.Error:
                 logger.exception("Could not enable Ultra project database tuning; using default SQLite settings.")
-        else:
-            conn.execute("PRAGMA journal_mode=DELETE")
         try:
             yield conn
             conn.commit()
@@ -237,9 +244,21 @@ class ProjectStore:
         return self.get_project(project_id)
 
     def delete_project(self, project_id: str) -> bool:
+        if not project_id or Path(project_id).name != project_id:
+            raise ValueError("Invalid project ID.")
+        folder = (self.root / project_id).resolve()
+        if folder.parent != self.root:
+            raise ValueError("Refusing to delete a project folder outside the project directory.")
         with self._lock, self._connect() as conn:
-            conn.execute("DELETE FROM projects WHERE id=?", (project_id,))
-        folder = self.project_dir(project_id)
+            active_job = conn.execute(
+                "SELECT 1 FROM project_jobs WHERE project_id=? AND status IN ('queued','running') LIMIT 1",
+                (project_id,),
+            ).fetchone()
+            if active_job:
+                raise ValueError("Wait for this project's file indexing to finish before deleting it.")
+            deleted = conn.execute("DELETE FROM projects WHERE id=?", (project_id,))
+            if deleted.rowcount == 0:
+                return False
         if folder.exists():
             shutil.rmtree(folder)
         return True
@@ -318,7 +337,7 @@ class ProjectStore:
         return {"ok": True, "text": text}
 
     def read_auto_memory(self, project_id: str) -> str:
-        with self._connect() as conn:
+        with self._lock, self._connect() as conn:
             row = conn.execute(
                 "SELECT memory FROM project_auto_memory WHERE project_id=?", (project_id,)
             ).fetchone()
@@ -370,7 +389,7 @@ class ProjectStore:
         user_text = redact_secrets(" ".join(user_message.split()))[:600]
         reply_text = redact_secrets(" ".join(assistant_reply.split()))[:900]
         context = f"User: {user_text}\nAssistant: {reply_text}"
-        with self._connect() as conn:
+        with self._lock, self._connect() as conn:
             conn.execute(
                 """INSERT INTO project_recent_context(project_id,context,updated_at)
                 VALUES(?,?,?) ON CONFLICT(project_id) DO UPDATE SET

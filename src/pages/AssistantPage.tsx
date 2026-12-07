@@ -21,6 +21,7 @@ import {
   Square,
   Pencil,
   Wrench,
+  FolderOpen,
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
@@ -28,6 +29,7 @@ import { AssistantThread, AssistantMessage, AttachedItem, ThinkingLevel, ScreenT
 import { api } from '../services/api';
 import { projectsApi } from '../services/projectsApi';
 import { ScreenshotTargetModal } from '../components/common/ScreenshotTargetModal';
+import { usePerformanceMode } from '../ui/lite';
 
 // Configure marked for safe external links and copyable code blocks
 (() => {
@@ -199,6 +201,28 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
   }, [isSending, onSendingChange]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<AttachedItem[]>([]);
+  const attachmentsRef = useRef<AttachedItem[]>([]);
+  attachmentsRef.current = attachments;
+  const preparationPromisesRef = useRef(new Map<string, Promise<void>>());
+  const retryPreparationRef = useRef(new Map<string, () => void>());
+  const sendPreparationLockRef = useRef(false);
+  const performanceMode = usePerformanceMode();
+  const isUltra = performanceMode === 'ultra';
+  const updateAttachments = (update: AttachedItem[] | ((current: AttachedItem[]) => AttachedItem[])) => {
+    const next = typeof update === 'function' ? update(attachmentsRef.current) : update;
+    const retained = new Set(next.map((item) => item.id));
+    for (const id of preparationPromisesRef.current.keys()) {
+      if (!retained.has(id)) preparationPromisesRef.current.delete(id);
+    }
+    for (const id of retryPreparationRef.current.keys()) {
+      if (!retained.has(id)) retryPreparationRef.current.delete(id);
+    }
+    attachmentsRef.current = next;
+    setAttachments(next);
+  };
+  const updateAttachment = (id: string, patch: Partial<AttachedItem>) => {
+    updateAttachments((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item));
+  };
   const [showPlusMenu, setShowPlusMenu] = useState(false);
   const [showScreenshotModal, setShowScreenshotModal] = useState(false);
   const [isCapturingScreen, setIsCapturingScreen] = useState(false);
@@ -647,48 +671,72 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
   const handleSend = async () => {
     const text = inputText.trim();
     if (!text && attachments.length === 0) return;
-    if (isSending) return;
-
-    const userMsg: AssistantMessage = {
-      id: `msg-${Date.now()}`,
-      role: 'user',
-      content: text,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      attachments: [...attachments],
-    };
-
-    let targetThread = currentThread;
-    let targetThreads = threads;
-    if (!targetThread) {
-      targetThread = {
-        id: `thread-${Date.now()}`,
-        title: makeQuickTitle(text || attachments[0]?.name || 'New Chat'),
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        messages: [],
-        project_id: projectId || undefined,
-      };
-      targetThreads = [targetThread, ...threads];
-      onUpdateThreads?.(targetThreads);
-      onSelectThread(targetThread.id);
+    if (attachments.some((attachment) =>
+      attachment.type === 'application/x-zeno-folder' && attachment.status === 'error'
+    )) return;
+    if (isSending || sendPreparationLockRef.current) return;
+    const waitForPreparation = isUltra && attachments.some((attachment) => attachment.status === 'preparing');
+    if (waitForPreparation) {
+      sendPreparationLockRef.current = true;
+      setIsSending(true);
     }
+    try {
+      if (waitForPreparation) {
+        await Promise.all(
+          attachments
+            .filter((attachment) => attachment.status === 'preparing')
+            .map((attachment) => preparationPromisesRef.current.get(attachment.id))
+            .filter((promise): promise is Promise<void> => Boolean(promise))
+        );
+      }
+      const outgoingAttachments = [...attachmentsRef.current];
+      if (!text && outgoingAttachments.length === 0) return;
+      const userMsg: AssistantMessage = {
+        id: `msg-${Date.now()}`,
+        role: 'user',
+        content: text,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        attachments: outgoingAttachments,
+      };
 
-    const targetProjectId = projectId || targetThread.project_id;
-    if (targetProjectId) {
-      try {
-        await projectsApi.linkThread(targetProjectId, targetThread.id);
-      } catch (error) {
-        console.error('Could not link conversation to its project:', error);
+      let targetThread = currentThread;
+      let targetThreads = threads;
+      if (!targetThread) {
+        targetThread = {
+          id: `thread-${Date.now()}`,
+          title: makeQuickTitle(text || outgoingAttachments[0]?.name || 'New Chat'),
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          messages: [],
+          project_id: projectId || undefined,
+        };
+        targetThreads = [targetThread, ...threads];
+        onUpdateThreads?.(targetThreads);
+        onSelectThread(targetThread.id);
+      }
+
+      const targetProjectId = projectId || targetThread.project_id;
+      if (targetProjectId) {
+        try {
+          await projectsApi.linkThread(targetProjectId, targetThread.id);
+        } catch (error) {
+          console.error('Could not link conversation to its project:', error);
+        }
+      }
+
+      const updatedMessages = [...(targetThread.messages || []), userMsg];
+      setInputText('');
+      updateAttachments([]);
+      setStarTrigger(null);
+      setDismissedStarIndex(null);
+      await executeTurn(updatedMessages, userMsg, targetThread, targetThreads);
+      setPinnedTools([]);
+    } finally {
+      if (waitForPreparation) {
+        sendPreparationLockRef.current = false;
+        setIsSending(false);
       }
     }
-
-    const updatedMessages = [...(targetThread.messages || []), userMsg];
-    setInputText('');
-    setAttachments([]);
-    setStarTrigger(null);
-    setDismissedStarIndex(null);
-    await executeTurn(updatedMessages, userMsg, targetThread, targetThreads);
-    setPinnedTools([]);
   };
 
   // Retry / Rerun: regenerate from the user message preceding the target assistant response
@@ -743,16 +791,67 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
     await executeTurn(truncated, updatedUserMsg);
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
-    const file = files[0];
-    const reader = new FileReader();
+  const preparePickedFile = (file: File, id: string) => {
+    const preparation = (async () => {
+      try {
+        const isImage = file.type.startsWith('image/');
+        const readerResult = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+          reader.onload = () => typeof reader.result === 'string'
+            ? resolve(reader.result)
+            : reject(new Error(`Could not read ${file.name}.`));
+          if (isImage) reader.readAsDataURL(file);
+          else reader.readAsText(file);
+        });
+        const item: AttachedItem = {
+          id,
+          name: file.name,
+          type: file.type || 'text/plain',
+          size: `${Math.round(file.size / 1024)} KB`,
+          ...(isImage ? { base64: readerResult } : { content: readerResult }),
+          ...(isUltra ? { status: 'preparing' as const } : {}),
+        };
+        updateAttachment(id, item);
+        if (isUltra && !isImage) await api.attachments.prepare(item);
+        updateAttachment(id, { status: isUltra ? 'ready' : undefined, statusError: undefined });
+        retryPreparationRef.current.delete(id);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : `Could not prepare ${file.name}.`;
+        updateAttachment(id, { status: isUltra ? 'error' : undefined, statusError: message });
+        console.error(`Could not prepare attachment ${file.name}:`, error);
+      }
+    })();
+    preparationPromisesRef.current.set(id, preparation);
+    retryPreparationRef.current.set(id, () => {
+      updateAttachment(id, { status: 'preparing', statusError: undefined });
+      preparePickedFile(file, id);
+    });
+  };
 
-    if (file.type.startsWith('image/')) {
-      reader.onload = () => {
-        setAttachments((prev) => [
-          ...prev,
+  const attachUltraFiles = (files: File[]) => {
+    if (!isUltra || files.length === 0) return;
+    const newItems = files.map((file, index): AttachedItem => ({
+      id: `att-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 7)}`,
+      name: file.name,
+      type: file.type || 'text/plain',
+      size: `${Math.round(file.size / 1024)} KB`,
+      status: 'preparing',
+    }));
+    updateAttachments((current) => [...current, ...newItems]);
+    files.forEach((file, index) => preparePickedFile(file, newItems[index].id));
+  };
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    if (files.length === 0) return;
+    if (!isUltra) {
+      const file = files[0];
+      const reader = new FileReader();
+      if (file.type.startsWith('image/')) {
+        reader.onload = () => updateAttachments((previous) => [
+          ...previous,
           {
             id: `att-${Date.now()}`,
             name: file.name,
@@ -761,12 +860,10 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
             base64: reader.result as string,
           },
         ]);
-      };
-      reader.readAsDataURL(file);
-    } else {
-      reader.onload = () => {
-        setAttachments((prev) => [
-          ...prev,
+        reader.readAsDataURL(file);
+      } else {
+        reader.onload = () => updateAttachments((previous) => [
+          ...previous,
           {
             id: `att-${Date.now()}`,
             name: file.name,
@@ -775,11 +872,68 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
             content: reader.result as string,
           },
         ]);
-      };
-      reader.readAsText(file);
+        reader.readAsText(file);
+      }
+      return;
     }
-    // Reset input so same file can be selected again
-    if (fileInputRef.current) fileInputRef.current.value = '';
+    attachUltraFiles(files);
+  };
+
+  const preparePickedFolder = async (path: string, id: string, name: string) => {
+    try {
+      const manifest = await api.attachments.prepareFolder(path);
+      const notes = [
+        ...(manifest.skipped?.length ? [`Skipped: ${manifest.skipped.join(', ')}`] : []),
+        manifest.cap_message,
+      ].filter(Boolean);
+      updateAttachment(id, {
+        type: 'application/x-zeno-folder',
+        size: `${manifest.file_count || 0} files`,
+        status: 'ready',
+        statusError: undefined,
+        preparationNote: notes.join(' '),
+        folder_session_id: manifest.session_id,
+        folder_path: path,
+      });
+      retryPreparationRef.current.delete(id);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not prepare the selected folder.';
+      updateAttachment(id, { status: 'error', statusError: message });
+      console.error(`Could not prepare folder ${name}:`, error);
+    }
+  };
+
+  const handleAttachFolder = async () => {
+    setShowPlusMenu(false);
+    try {
+      const selected = await api.ide.pickFolder();
+      if (selected.cancelled) return;
+      if (!selected.ok || !selected.path) throw new Error(selected.error || 'Could not select a folder.');
+      const folderPath = selected.path;
+      const name = folderPath.split(/[\\/]/).filter(Boolean).pop() || folderPath;
+      const id = `att-folder-${Date.now()}`;
+      updateAttachments((current) => [...current, {
+        id,
+        name,
+        type: 'application/x-zeno-folder',
+        size: 'Preparing',
+        status: 'preparing',
+        folder_path: folderPath,
+      }]);
+      const preparation = preparePickedFolder(folderPath, id, name);
+      preparationPromisesRef.current.set(id, preparation);
+      retryPreparationRef.current.set(id, () => {
+        updateAttachment(id, { status: 'preparing', statusError: undefined });
+        const retry = preparePickedFolder(folderPath, id, name);
+        preparationPromisesRef.current.set(id, retry);
+      });
+    } catch (error) {
+      console.error('Could not attach the selected folder:', error);
+      mascotBus.emit({
+        type: 'chat_error',
+        message: error instanceof Error ? error.message : 'Could not attach the selected folder.',
+      });
+    }
   };
 
   // Handler for selecting specific screen target
@@ -788,16 +942,14 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
     try {
       const screenshotData = await api.screen.capture(target.id, target.name);
       if (screenshotData && screenshotData.base64 && screenshotData.status !== 'failed') {
-        setAttachments((prev) => [
-          ...prev,
-          {
-            id: `att-ss-${Date.now()}`,
-            name: `${target.name}.png`,
-            type: 'image/png',
-            size: screenshotData.size || 'Screenshot',
-            base64: screenshotData.base64,
-          },
-        ]);
+        updateAttachments((prev) => [...prev, {
+          id: `att-ss-${Date.now()}`,
+          name: `${target.name}.png`,
+          type: 'image/png',
+          size: screenshotData.size || 'Screenshot',
+          base64: screenshotData.base64,
+          ...(isUltra ? { status: 'ready' as const } : {}),
+        }]);
       }
     } catch (err) {
       console.error('Targeted screenshot capture failed:', err);
@@ -816,16 +968,36 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
       e.preventDefault(); // Prevent default paste
       // Attach as "pasted text" file
       const sizeKb = Math.round(new Blob([pastedText]).size / 1024);
-      setAttachments((prev) => [
-        ...prev,
-        {
-          id: `att-paste-${Date.now()}`,
-          name: `pasted_content_${lineCount}_lines.txt`,
-          type: 'text/plain',
-          size: `${sizeKb} KB`,
-          content: pastedText,
-        },
-      ]);
+      const item: AttachedItem = {
+        id: `att-paste-${Date.now()}`,
+        name: `pasted_content_${lineCount}_lines.txt`,
+        type: 'text/plain',
+        size: `${sizeKb} KB`,
+        content: pastedText,
+        ...(isUltra ? { status: 'preparing' } : {}),
+      };
+      updateAttachments((prev) => [...prev, item]);
+      if (isUltra) {
+        const preparation = api.attachments.prepare(item)
+          .then(() => updateAttachment(item.id, { status: 'ready' }))
+          .catch((error: unknown) => {
+            updateAttachment(item.id, {
+              status: 'error',
+              statusError: error instanceof Error ? error.message : 'Could not prepare pasted content.',
+            });
+          });
+        preparationPromisesRef.current.set(item.id, preparation);
+        retryPreparationRef.current.set(item.id, () => {
+          updateAttachment(item.id, { status: 'preparing', statusError: undefined });
+          const retry = api.attachments.prepare(item)
+            .then(() => updateAttachment(item.id, { status: 'ready' }))
+            .catch((error: unknown) => updateAttachment(item.id, {
+              status: 'error',
+              statusError: error instanceof Error ? error.message : 'Could not prepare pasted content.',
+            }));
+          preparationPromisesRef.current.set(item.id, retry);
+        });
+      }
     }
     // If <= threshold, let the default paste behavior work — text goes into the textarea
   };
@@ -836,7 +1008,11 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
   };
 
   const hasKey = Boolean(apiKey && apiKey.trim());
-  const canSend = !isSending && (inputText.trim().length > 0 || attachments.length > 0);
+  const canSend = !isSending
+    && (inputText.trim().length > 0 || attachments.length > 0)
+    && !attachments.some((attachment) =>
+      attachment.type === 'application/x-zeno-folder' && attachment.status === 'error'
+    );
   const isEmpty = !currentThread || (currentThread.messages || []).length === 0;
 
   return (
@@ -1194,7 +1370,17 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
         </div>
 
         {/* ------------------------------------------------ Composer */}
-        <div className="shrink-0 pt-2">
+        <div
+          className="shrink-0 pt-2"
+          onDragOver={(event) => {
+            if (isUltra && event.dataTransfer.types.includes('Files')) event.preventDefault();
+          }}
+          onDrop={(event) => {
+            if (!isUltra || event.dataTransfer.files.length === 0) return;
+            event.preventDefault();
+            attachUltraFiles(Array.from(event.dataTransfer.files));
+          }}
+        >
           <div className="mx-auto w-full max-w-[760px] px-6 pb-4">
             {!hasKey && (
               <div className="mb-3 flex items-center gap-2.5 border-l-2 border-solar-400 pl-3 text-[13px] text-solar-200">
@@ -1212,7 +1398,9 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
                     key={att.id}
                     className="flex items-center gap-2 rounded-control border border-white/15 py-1 pl-2 pr-1 text-xs text-white/80"
                   >
-                    {att.type === 'agent_project' ? (
+                    {att.type === 'application/x-zeno-folder' ? (
+                      <FolderOpen size={13} strokeWidth={1.75} className="shrink-0 text-acid-400" />
+                    ) : att.type === 'agent_project' ? (
                       <Bot size={13} strokeWidth={1.75} className="shrink-0 text-acid-400" />
                     ) : att.type.startsWith('image/') && att.base64 ? (
                       <img src={att.base64} alt={att.name} className="size-7 rounded-[4px] object-cover" />
@@ -1221,8 +1409,31 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
                     )}
                     <span className="max-w-[180px] truncate">{att.name}</span>
                     <span className="tabular-nums text-white/40">{att.size}</span>
+                    {att.status === 'preparing' && (
+                      <span className="whitespace-nowrap text-acid-300">
+                        Reading {attachments.findIndex((item) => item.id === att.id) + 1} of {attachments.length}
+                      </span>
+                    )}
+                    {att.status === 'ready' && <span className="text-green-300">Ready</span>}
+                    {att.status === 'error' && (
+                      <span className="flex items-center gap-1 text-flare-300" title={att.statusError}>
+                        Error
+                        <button
+                          type="button"
+                          className="underline underline-offset-2 hover:text-white"
+                          onClick={() => retryPreparationRef.current.get(att.id)?.()}
+                        >
+                          Retry
+                        </button>
+                      </span>
+                    )}
+                    {att.preparationNote && (
+                      <span className="max-w-[220px] truncate text-solar-200" title={att.preparationNote}>
+                        {att.preparationNote}
+                      </span>
+                    )}
                     <button
-                      onClick={() => setAttachments((prev) => prev.filter((a) => a.id !== att.id))}
+                      onClick={() => updateAttachments((prev) => prev.filter((a) => a.id !== att.id))}
                       aria-label={`Remove ${att.name}`}
                       className="rounded-[4px] p-1 text-white/40 transition-colors hover:text-flare-400"
                     >
@@ -1354,7 +1565,7 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
               />
 
               <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2">
-              <input type="file" ref={fileInputRef} onChange={handleFileUpload} className="hidden" />
+              <input type="file" ref={fileInputRef} onChange={handleFileUpload} className="hidden" multiple={isUltra} />
 
               <div className="relative" ref={plusMenuRef}>
                 <button
@@ -1381,6 +1592,15 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
                       <Paperclip size={14} strokeWidth={1.75} className="text-white/55" />
                       <span>Attach a file</span>
                     </button>
+                    {isUltra && (
+                      <button
+                        onClick={handleAttachFolder}
+                        className="flex w-full items-center gap-2.5 rounded-[4px] px-3 py-2 text-left text-[13px] text-white transition-colors hover:bg-white/[0.07]"
+                      >
+                        <FolderOpen size={14} strokeWidth={1.75} className="text-white/55" />
+                        <span>Attach a folder</span>
+                      </button>
+                    )}
                     <button
                       onClick={() => {
                         setShowPlusMenu(false);

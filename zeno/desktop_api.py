@@ -217,6 +217,48 @@ class ZenoDesktopApi(ProjectsApi):
 
         return {"ok": True, "mode": set_mode(mode)}
 
+    def prepare_attachment(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Pre-extract a picked attachment in Ultra so the send path can reuse its cache entry."""
+        from zeno.perf_mode import is_ultra
+        from zeno.ultra.flags import enabled
+
+        if not is_ultra() or not enabled("attachment_preread"):
+            return {"ok": True, "skipped": True}
+        attachment = payload.get("attachment") if isinstance(payload, dict) else None
+        if not isinstance(attachment, dict):
+            return {"ok": False, "error": "Attachment data is missing."}
+        try:
+            from zeno.projects.ingestion import estimate_tokens
+            from zeno.ultra.attachment_cache import extract_with_cache
+
+            content = extract_with_cache(
+                attachment,
+                24_000,
+                lambda: self._extract_chat_attachment_text(attachment, 24_000),
+            )
+            return {"ok": True, "token_estimate": estimate_tokens(content)}
+        except Exception as exc:
+            logger.exception("Ultra attachment pre-reading failed for %s.", attachment.get("name"))
+            return {"ok": False, "error": str(exc)}
+
+    def prepare_attachment_folder(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Build a metadata-only manifest for a folder selected by the user."""
+        from zeno.perf_mode import is_ultra
+        from zeno.ultra.flags import enabled
+
+        if not is_ultra() or not enabled("folder_retrieval"):
+            return {"ok": False, "error": "Folder attachments are available in Ultra mode."}
+        folder = payload.get("path") if isinstance(payload, dict) else payload
+        if not folder:
+            return {"ok": False, "error": "No folder was selected."}
+        try:
+            from zeno.ultra.attachment_retrieval import prepare_folder
+
+            return prepare_folder(str(folder))
+        except Exception as exc:
+            logger.exception("Could not prepare Ultra folder attachment %s.", folder)
+            return {"ok": False, "error": str(exc)}
+
     # -------------------------------------------------------------------------
     # Assistant Threads
     # -------------------------------------------------------------------------
@@ -1271,6 +1313,13 @@ class ZenoDesktopApi(ProjectsApi):
             except Exception as exc:
                 logging.warning("Could not assemble project chat context: %s", exc)
 
+        attachment_tools = payload.get("_ultra_attachment_tools")
+        if isinstance(attachment_tools, dict):
+            project_dynamic_tools.update({
+                str(name): tool for name, tool in attachment_tools.items() if callable(tool)
+            })
+            routed_tools.extend(project_dynamic_tools[name] for name in attachment_tools if name in project_dynamic_tools)
+
         pinned_note = ""
         if resolved_pinned:
             pinned_note = (
@@ -1368,6 +1417,25 @@ class ZenoDesktopApi(ProjectsApi):
         custom_api_key = payload.get("customApiKey", "")
         mode = payload.get("mode", "chat")
         attachments = payload.get("attachments", [])
+        if mode == "chat" and payload.get("threadId"):
+            try:
+                from zeno.ultra.attachment_retrieval import prepare_turn
+
+                ultra_attachments = prepare_turn(
+                    str(payload.get("threadId")),
+                    str(message or ""),
+                    attachments if isinstance(attachments, list) else [],
+                )
+                if ultra_attachments is not None:
+                    payload = dict(payload)
+                    attachments = ultra_attachments["attachments"]
+                    payload["attachments"] = attachments
+                    payload["_ultra_attachment_tools"] = ultra_attachments["tools"]
+                    if ultra_attachments["context"]:
+                        message = f"{message}\n\n{ultra_attachments['context']}".strip()
+                        payload["message"] = message
+            except Exception:
+                logger.exception("Ultra attachment preparation failed; using the original attachment path.")
         thinking_level = payload.get("thinkingLevel", "Auto")
         if thinking_level == "Auto":
             thinking_level = self.classify_thinking_tier(message, history, attachments)

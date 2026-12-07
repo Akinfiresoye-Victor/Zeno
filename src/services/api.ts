@@ -56,6 +56,32 @@ function assertSaved(result: any, operation: string): void {
 }
 
 export const api = {
+  attachments: {
+    async prepare(attachment: AttachedItem): Promise<{ ok: boolean; token_estimate?: number; skipped?: boolean; error?: string } | null> {
+      const bridged = await callBridge('prepare_attachment', { attachment });
+      if (bridged === null) return null;
+      if (bridged.ok === false) throw new Error(bridged.error || 'Could not prepare attachment.');
+      return bridged;
+    },
+
+    async prepareFolder(path: string): Promise<{
+      ok: boolean;
+      session_id?: string;
+      root?: string;
+      files?: { relative_path: string; size: number; mtime: number }[];
+      skipped?: string[];
+      cap_message?: string;
+      file_count?: number;
+      total_bytes?: number;
+      error?: string;
+    }> {
+      const bridged = await callBridge('prepare_attachment_folder', { path });
+      if (bridged === null) throw new Error('Folder attachments are available only in the desktop app.');
+      if (bridged.ok === false) throw new Error(bridged.error || 'Could not prepare the selected folder.');
+      return bridged;
+    },
+  },
+
   study: {
     async setImmersiveMode(enabled: boolean): Promise<void> {
       const bridged = await callBridge('set_study_mode', { enabled });

@@ -19,6 +19,7 @@ import { api } from '../services/api';
 import { ScreenshotTargetModal } from '../components/common/ScreenshotTargetModal';
 import { sanitizeMarkdownHtml } from '../utils/markdown';
 import type { AttachedItem, ScreenTarget, WorkspaceFile } from '../types';
+import { usePerformanceMode } from '../ui/lite';
 
 const PdfViewer = React.lazy(() => import('../components/common/viewers/PdfViewer'));
 const MarkdownViewer = React.lazy(() => import('../components/common/viewers/MarkdownViewer'));
@@ -302,6 +303,9 @@ position:relative;display:flex;width:100%;height:100%;min-width:0;flex-direction
 .study-attachment-list{display:flex;flex-wrap:wrap;gap:6px;padding:0 12px 8px}
 .study-attachment{display:flex;max-width:100%;align-items:center;gap:6px;padding:5px 8px;border:1px solid var(--st-line);border-radius:5px;color:var(--st-text-2);font-size:11px}
 .study-attachment-name{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.study-attachment-status{max-width:220px;overflow:hidden;color:var(--st-text-3);text-overflow:ellipsis;white-space:nowrap}
+.study-attachment-error{display:flex;align-items:center;gap:4px;color:#ff8f86}
+.study-attachment-error button{border:0;background:transparent;color:inherit;text-decoration:underline;cursor:pointer}
 .study-attachment-remove{display:grid;width:20px;height:20px;place-items:center;border:0;border-radius:4px;background:transparent;color:var(--st-text-3);cursor:pointer}
 .study-attachment-remove:hover{background:var(--st-s2);color:var(--st-text)}
 .study-composer-action{display:grid;place-items:center;flex-shrink:0;width:34px;height:34px;border:0;border-radius:6px;background:transparent;color:var(--st-text-2);cursor:pointer}
@@ -351,6 +355,27 @@ const StudyPane: React.FC<{
   const [loadError, setLoadError] = useState('');
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<AttachedItem[]>([]);
+  const attachmentsRef = useRef<AttachedItem[]>([]);
+  attachmentsRef.current = attachments;
+  const preparationPromisesRef = useRef(new Map<string, Promise<void>>());
+  const retryPreparationRef = useRef(new Map<string, () => void>());
+  const sendPreparationLockRef = useRef(false);
+  const isUltra = usePerformanceMode() === 'ultra';
+  const updateAttachments = (update: AttachedItem[] | ((current: AttachedItem[]) => AttachedItem[])) => {
+    const next = typeof update === 'function' ? update(attachmentsRef.current) : update;
+    const retained = new Set(next.map((item) => item.id));
+    for (const id of preparationPromisesRef.current.keys()) {
+      if (!retained.has(id)) preparationPromisesRef.current.delete(id);
+    }
+    for (const id of retryPreparationRef.current.keys()) {
+      if (!retained.has(id)) retryPreparationRef.current.delete(id);
+    }
+    attachmentsRef.current = next;
+    setAttachments(next);
+  };
+  const updateAttachment = (id: string, patch: Partial<AttachedItem>) => {
+    updateAttachments((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item));
+  };
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState('');
   const [showScreenshotModal, setShowScreenshotModal] = useState(false);
@@ -505,10 +530,73 @@ const StudyPane: React.FC<{
     }
   };
 
+  const prepareStudyFile = async (file: File, id: string, seed: AttachedItem) => {
+    try {
+      if (file.size > MAX_STUDY_ATTACHMENT_BYTES) {
+        throw new Error(`${file.name} is larger than the 15 MB attachment limit.`);
+      }
+      const ext = (file.name.match(/\.[^.]+$/)?.[0] || '').toLowerCase();
+      const isImage = SUPPORTED_IMAGE_TYPES.has(file.type.toLowerCase());
+      const isBinaryDocument = BINARY_DOCUMENT_EXTENSIONS.has(ext);
+      const isText = file.type.startsWith('text/') || TEXT_ATTACHMENT_EXTENSIONS.has(ext);
+      if (!isImage && !isBinaryDocument && !isText) {
+        throw new Error(`${file.name} is not a supported attachment. Attach an image, PDF, DOCX, or text-based file.`);
+      }
+      const content = await readBrowserFile(file, isImage || isBinaryDocument);
+      const item: AttachedItem = {
+        ...seed,
+        type: file.type || (ext === '.pdf'
+          ? 'application/pdf'
+          : ext === '.docx'
+            ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            : 'text/plain'),
+        ...(isImage || isBinaryDocument ? { base64: content } : { content }),
+        status: 'preparing',
+      };
+      updateAttachment(id, item);
+      if (!isImage) await api.attachments.prepare(item);
+      updateAttachment(id, { status: 'ready', statusError: undefined });
+      retryPreparationRef.current.delete(id);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : `Could not prepare ${file.name}.`;
+      updateAttachment(id, { status: 'error', statusError: message });
+      console.error(`Could not prepare Study attachment ${file.name}:`, error);
+    }
+  };
+
+  const attachUltraFiles = (files: File[]) => {
+    if (!isUltra || files.length === 0) return;
+    setSendError('');
+    const newAttachments = files.map((file, index): AttachedItem => ({
+      id: `study-att-${Date.now()}-${index}`,
+      name: file.name,
+      type: file.type || 'text/plain',
+      size: `${Math.max(1, Math.round(file.size / 1024))} KB`,
+      status: 'preparing',
+    }));
+    updateAttachments((current) => [...current, ...newAttachments]);
+    setIsReadingAttachment(false);
+    files.forEach((file, index) => {
+      const id = newAttachments[index].id;
+      const preparation = prepareStudyFile(file, id, newAttachments[index]);
+      preparationPromisesRef.current.set(id, preparation);
+      retryPreparationRef.current.set(id, () => {
+        updateAttachment(id, { status: 'preparing', statusError: undefined });
+        const retry = prepareStudyFile(file, id, newAttachments[index]);
+        preparationPromisesRef.current.set(id, retry);
+      });
+    });
+  };
+
   const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files || []);
     event.target.value = '';
     if (!files.length) return;
+    if (isUltra) {
+      attachUltraFiles(files);
+      return;
+    }
+
     setIsReadingAttachment(true);
     setSendError('');
     try {
@@ -538,11 +626,67 @@ const StudyPane: React.FC<{
             : { content: await readBrowserFile(file, false) }),
         });
       }
-      setAttachments((current) => [...current, ...newAttachments]);
+      updateAttachments((current) => [...current, ...newAttachments]);
     } catch (error) {
       setSendError(error instanceof Error ? error.message : 'Could not attach the selected file.');
     } finally {
       setIsReadingAttachment(false);
+    }
+  };
+
+  const preparePickedFolder = async (path: string, id: string) => {
+    try {
+      const manifest = await api.attachments.prepareFolder(path);
+      const notes = [
+        ...(manifest.skipped?.length ? [`Skipped: ${manifest.skipped.join(', ')}`] : []),
+        manifest.cap_message,
+      ].filter(Boolean);
+      updateAttachment(id, {
+        type: 'application/x-zeno-folder',
+        size: `${manifest.file_count || 0} files`,
+        status: 'ready',
+        statusError: undefined,
+        preparationNote: notes.join(' '),
+        folder_session_id: manifest.session_id,
+        folder_path: path,
+      });
+      retryPreparationRef.current.delete(id);
+    } catch (error) {
+      updateAttachment(id, {
+        status: 'error',
+        statusError: error instanceof Error ? error.message : 'Could not prepare the selected folder.',
+      });
+      console.error('Could not prepare the selected Study folder:', error);
+    }
+  };
+
+  const handleAttachFolder = async () => {
+    try {
+      const selectedFolder = await api.ide.pickFolder();
+      if (selectedFolder.cancelled) return;
+      if (!selectedFolder.ok || !selectedFolder.path) {
+        throw new Error(selectedFolder.error || 'Could not select a folder.');
+      }
+      const folderPath = selectedFolder.path;
+      const name = folderPath.split(/[\\/]/).filter(Boolean).pop() || folderPath;
+      const id = `study-folder-${Date.now()}`;
+      updateAttachments((current) => [...current, {
+        id,
+        name,
+        type: 'application/x-zeno-folder',
+        size: 'Preparing',
+        status: 'preparing',
+        folder_path: folderPath,
+      }]);
+      const preparation = preparePickedFolder(folderPath, id);
+      preparationPromisesRef.current.set(id, preparation);
+      retryPreparationRef.current.set(id, () => {
+        updateAttachment(id, { status: 'preparing', statusError: undefined });
+        const retry = preparePickedFolder(folderPath, id);
+        preparationPromisesRef.current.set(id, retry);
+      });
+    } catch (error) {
+      setSendError(error instanceof Error ? error.message : 'Could not attach the selected folder.');
     }
   };
 
@@ -554,12 +698,13 @@ const StudyPane: React.FC<{
       if (!screenshot?.base64 || screenshot.status === 'failed') {
         throw new Error(`Could not capture ${target.name}. Check that it is still open and try again.`);
       }
-      setAttachments((current) => [...current, {
+      updateAttachments((current) => [...current, {
         id: `study-shot-${Date.now()}`,
         name: `${target.name}.png`,
         type: 'image/png',
         size: screenshot.size || 'Screenshot',
         base64: screenshot.base64,
+        ...(isUltra ? { status: 'ready' as const } : {}),
       }]);
     } catch (error) {
       setSendError(error instanceof Error ? error.message : 'Could not capture the selected screenshot.');
@@ -572,12 +717,34 @@ const StudyPane: React.FC<{
   const sendMessage = async (event: React.FormEvent) => {
     event.preventDefault();
     const message = draft.trim();
-    if ((!message && !attachments.length) || isSending || isReadingAttachment || isCapturingScreen
+    if ((!message && !attachments.length) || folderAttachmentError || isSending || sendPreparationLockRef.current
+      || (isReadingAttachment && !isUltra) || isCapturingScreen
       || (attachments.length === 0 && studySource && (isReferenceLoading || !studySourceText))) return;
+    const waitForPreparation = isUltra && attachments.some((attachment) => attachment.status === 'preparing');
+    if (waitForPreparation) {
+      sendPreparationLockRef.current = true;
+      setIsSending(true);
+    }
+    if (waitForPreparation) {
+      await Promise.all(
+        attachments
+          .filter((attachment) => attachment.status === 'preparing')
+          .map((attachment) => preparationPromisesRef.current.get(attachment.id))
+          .filter((promise): promise is Promise<void> => Boolean(promise))
+      );
+    }
+    const outgoingAttachments = [...attachmentsRef.current];
+    if (!message && !outgoingAttachments.length) {
+      if (waitForPreparation) {
+        setIsSending(false);
+        sendPreparationLockRef.current = false;
+      }
+      return;
+    }
     const userMessage: StudyMessage = {
       role: 'user',
       content: message || 'Please review the attached material.',
-      attachments,
+      attachments: outgoingAttachments,
     };
     const nextMessages = [...pane.messages, userMessage].slice(-20);
     onChange(pane.id, { messages: nextMessages });
@@ -601,12 +768,12 @@ const StudyPane: React.FC<{
         mode: 'chat',
         toolsEnabled: true,
         pinnedTools: webResearchEnabled ? ['web_search'] : [],
-        attachments,
+        attachments: outgoingAttachments,
         threadId: `study-${pane.id}`,
         projectId: projectId || undefined,
         studyContext: reference,
       });
-      setAttachments([]);
+      updateAttachments([]);
       const assistantMessage: StudyMessage = { role: 'assistant', content: response.reply };
       onChange(pane.id, {
         messages: [...nextMessages, assistantMessage].slice(-20),
@@ -615,6 +782,7 @@ const StudyPane: React.FC<{
       setSendError(error instanceof Error ? error.message : 'Thistle could not answer this question.');
     } finally {
       setIsSending(false);
+      if (waitForPreparation) sendPreparationLockRef.current = false;
     }
   };
 
@@ -682,6 +850,9 @@ const StudyPane: React.FC<{
   const folderName = pane.folderPath.split(/[\\/]/).filter(Boolean).pop() || '';
   const headName = selected?.name || folderName || 'Nothing open';
   const sourceBlocked = Boolean(studySource && (isReferenceLoading || !studySourceText));
+  const folderAttachmentError = attachments.some((attachment) =>
+    attachment.type === 'application/x-zeno-folder' && attachment.status === 'error'
+  );
   const readerShowsPdf = isPdf && !isLoading && !loadError && Boolean(reader);
 
   return (
@@ -855,11 +1026,33 @@ const StudyPane: React.FC<{
               <span className="study-attachment" key={attachment.id}>
                 <Paperclip size={12} />
                 <span className="study-attachment-name" title={attachment.name}>{attachment.name}</span>
+                {attachment.status === 'preparing' && (
+                  <span className="study-attachment-status">
+                    Reading {attachments.findIndex((item) => item.id === attachment.id) + 1} of {attachments.length}
+                  </span>
+                )}
+                {attachment.status === 'ready' && <span className="study-attachment-status">Ready</span>}
+                {attachment.status === 'error' && (
+                  <span className="study-attachment-status study-attachment-error" title={attachment.statusError}>
+                    Error
+                    <button
+                      type="button"
+                      onClick={() => retryPreparationRef.current.get(attachment.id)?.()}
+                    >
+                      Retry
+                    </button>
+                  </span>
+                )}
+                {attachment.preparationNote && (
+                  <span className="study-attachment-status" title={attachment.preparationNote}>
+                    {attachment.preparationNote}
+                  </span>
+                )}
                 <button
                   type="button"
                   className="study-attachment-remove"
                   aria-label={`Remove ${attachment.name}`}
-                  onClick={() => setAttachments((current) => current.filter((item) => item.id !== attachment.id))}
+                  onClick={() => updateAttachments((current) => current.filter((item) => item.id !== attachment.id))}
                 >
                   <X size={13} />
                 </button>
@@ -867,7 +1060,18 @@ const StudyPane: React.FC<{
             ))}
           </div>
         )}
-        <form className="study-composer" onSubmit={sendMessage}>
+        <form
+          className="study-composer"
+          onSubmit={sendMessage}
+          onDragOver={(event) => {
+            if (isUltra && event.dataTransfer.types.includes('Files')) event.preventDefault();
+          }}
+          onDrop={(event) => {
+            if (!isUltra || event.dataTransfer.files.length === 0) return;
+            event.preventDefault();
+            attachUltraFiles(Array.from(event.dataTransfer.files));
+          }}
+        >
           <input
             ref={fileInputRef}
             type="file"
@@ -886,6 +1090,18 @@ const StudyPane: React.FC<{
           >
             <Paperclip size={16} />
           </button>
+          {isUltra && (
+            <button
+              type="button"
+              className="study-composer-action"
+              onClick={handleAttachFolder}
+              disabled={isSending}
+              aria-label="Attach folder"
+              title="Attach a folder"
+            >
+              <FolderOpen size={16} />
+            </button>
+          )}
           <button
             type="button"
             className="study-composer-action"
@@ -923,7 +1139,7 @@ const StudyPane: React.FC<{
           <button
             className="study-send"
             type="submit"
-            disabled={(!draft.trim() && attachments.length === 0) || isSending || isReadingAttachment || isCapturingScreen || (attachments.length === 0 && sourceBlocked)}
+            disabled={(!draft.trim() && attachments.length === 0) || folderAttachmentError || isSending || isReadingAttachment || isCapturingScreen || (attachments.length === 0 && sourceBlocked)}
             aria-label="Send"
             title={sourceBlocked ? 'Loading the study source' : isReadingAttachment ? 'Reading attachments' : 'Send'}
           >

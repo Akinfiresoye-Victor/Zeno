@@ -55,6 +55,11 @@ export interface AttachedItem {
   size: string;
   base64?: string;
   content?: string;
+  status?: 'preparing' | 'ready' | 'error';
+  statusError?: string;
+  preparationNote?: string;
+  folder_session_id?: string;
+  folder_path?: string;
 }
 
 export interface AssistantMessage {

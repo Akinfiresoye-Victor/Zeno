@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 import sqlite3
 import threading
@@ -13,7 +14,10 @@ from typing import Any, Iterable, Optional
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from zeno.settings import BASE_DIR, USER_DATA_DIR
+from zeno.ultra.flags import enabled
 from .models import KnowledgeItem, Project
+
+logger = logging.getLogger("zeno.projects.store")
 
 
 class ProjectStore:
@@ -55,8 +59,16 @@ class ProjectStore:
     def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=30)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=DELETE")
         conn.execute("PRAGMA foreign_keys=ON")
+        if enabled("project_wal"):
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA cache_size=-64000")
+                conn.execute("PRAGMA mmap_size=268435456")
+            except sqlite3.Error:
+                logger.exception("Could not enable Ultra project database tuning; using default SQLite settings.")
+        else:
+            conn.execute("PRAGMA journal_mode=DELETE")
         try:
             yield conn
             conn.commit()

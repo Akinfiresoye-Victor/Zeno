@@ -311,6 +311,10 @@ def main() -> None:
         window.events.shown += _on_shown
     except Exception:
         pass
+    try:
+        window.events.closing += desktop_api.flush_pending_persistence
+    except Exception:
+        _app_logger.exception("Could not register the pending persistence shutdown hook.")
 
     # Start native desktop event loop with custom Zeno app icon and persistent storage
     icon_path = locate_app_icon()

@@ -17,7 +17,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { marked } from 'marked';
 import { api } from '../services/api';
 import { ScreenshotTargetModal } from '../components/common/ScreenshotTargetModal';
-import { sanitizeMarkdownHtml } from '../utils/markdown';
+import { renderStreamingMarkdown, sanitizeMarkdownHtml } from '../utils/markdown';
 import type { AttachedItem, ScreenTarget, WorkspaceFile } from '../types';
 import { usePerformanceMode } from '../ui/lite';
 
@@ -361,6 +361,13 @@ const StudyPane: React.FC<{
   const retryPreparationRef = useRef(new Map<string, () => void>());
   const sendPreparationLockRef = useRef(false);
   const isUltra = usePerformanceMode() === 'ultra';
+  useEffect(() => {
+    if (isUltra) {
+      api.assistant.preconnectProvider(activeModel).catch((error: unknown) => {
+        console.warn('Provider preconnect was unavailable:', error);
+      });
+    }
+  }, [activeModel, isUltra]);
   const updateAttachments = (update: AttachedItem[] | ((current: AttachedItem[]) => AttachedItem[])) => {
     const next = typeof update === 'function' ? update(attachmentsRef.current) : update;
     const retained = new Set(next.map((item) => item.id));
@@ -377,6 +384,11 @@ const StudyPane: React.FC<{
     updateAttachments((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item));
   };
   const [isSending, setIsSending] = useState(false);
+  const [sendStatus, setSendStatus] = useState('Working');
+  const [streamPreview, setStreamPreview] = useState('');
+  const streamTextRef = useRef('');
+  const streamTimerRef = useRef<number | null>(null);
+  const streamActiveRef = useRef(false);
   const [sendError, setSendError] = useState('');
   const [showScreenshotModal, setShowScreenshotModal] = useState(false);
   const [isCapturingScreen, setIsCapturingScreen] = useState(false);
@@ -467,6 +479,40 @@ const StudyPane: React.FC<{
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ block: 'end' });
   }, [pane.messages, isSending]);
+
+  useEffect(() => {
+    if (!isUltra) return;
+    const streamThreadId = `study-${pane.id}`;
+    const handleStream = (event: Event) => {
+      const detail = (event as CustomEvent<{ threadId?: string; type?: string; text?: string }>).detail;
+      if (detail?.threadId !== streamThreadId || !streamActiveRef.current) return;
+      if (detail.type === 'reset') {
+        streamTextRef.current = '';
+        setStreamPreview('');
+        if (streamTimerRef.current !== null) window.clearTimeout(streamTimerRef.current);
+        streamTimerRef.current = null;
+        return;
+      }
+      if (detail.type === 'stage') {
+        setSendStatus(detail.text || 'Working');
+        return;
+      }
+      if (detail.type !== 'chunk' || !detail.text) return;
+      streamTextRef.current += detail.text;
+      if (streamTimerRef.current === null) {
+        streamTimerRef.current = window.setTimeout(() => {
+          setStreamPreview(streamTextRef.current);
+          streamTimerRef.current = null;
+        }, 90);
+      }
+    };
+    window.addEventListener('zeno:chat-stream', handleStream);
+    return () => {
+      window.removeEventListener('zeno:chat-stream', handleStream);
+      if (streamTimerRef.current !== null) window.clearTimeout(streamTimerRef.current);
+      streamTimerRef.current = null;
+    };
+  }, [pane.id, isUltra]);
 
   const setMode = (mode: StudyPaneState['mode']) => onChange(pane.id, { mode });
 
@@ -759,6 +805,10 @@ const StudyPane: React.FC<{
             content: studySourceText,
           }
         : undefined;
+      streamActiveRef.current = true;
+      streamTextRef.current = '';
+      setSendStatus('Working');
+      setStreamPreview('');
       const response = await api.assistant.sendMessage({
         message: userMessage.content,
         history: pane.messages.slice(-10).map(({ role, content }) => ({ role, content })),
@@ -773,6 +823,11 @@ const StudyPane: React.FC<{
         projectId: projectId || undefined,
         studyContext: reference,
       });
+      streamActiveRef.current = false;
+      streamTextRef.current = '';
+      setStreamPreview('');
+      if (streamTimerRef.current !== null) window.clearTimeout(streamTimerRef.current);
+      streamTimerRef.current = null;
       updateAttachments([]);
       const assistantMessage: StudyMessage = { role: 'assistant', content: response.reply };
       onChange(pane.id, {
@@ -781,6 +836,11 @@ const StudyPane: React.FC<{
     } catch (error) {
       setSendError(error instanceof Error ? error.message : 'Thistle could not answer this question.');
     } finally {
+      streamActiveRef.current = false;
+      streamTextRef.current = '';
+      setStreamPreview('');
+      if (streamTimerRef.current !== null) window.clearTimeout(streamTimerRef.current);
+      streamTimerRef.current = null;
       setIsSending(false);
       if (waitForPreparation) sendPreparationLockRef.current = false;
     }
@@ -1011,10 +1071,17 @@ const StudyPane: React.FC<{
               )}
             </div>
           ))}
-          {isSending && (
+          {isSending && streamPreview && (
+            <div
+              className="study-message assistant"
+              role="status"
+              dangerouslySetInnerHTML={{ __html: renderStreamingMarkdown(streamPreview) }}
+            />
+          )}
+          {isSending && !streamPreview && (
             <div className="study-message study-working" role="status">
               <span className="study-dot" />
-              Working
+              {sendStatus}
             </div>
           )}
           <div ref={messagesEndRef} />

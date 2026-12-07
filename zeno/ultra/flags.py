@@ -15,6 +15,11 @@ ULTRA_FEATURES = (
     "debounced_persistence",
     "provider_reuse",
     "timing_overlay",
+    "prompt_cache",
+    "tool_diet",
+    "project_wal",
+    "gemini_context_cache",
+    "query_embedding_cache",
 )
 
 

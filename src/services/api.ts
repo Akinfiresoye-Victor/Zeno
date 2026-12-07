@@ -55,6 +55,8 @@ function assertSaved(result: any, operation: string): void {
   }
 }
 
+const preconnectedModels = new Set<string>();
+
 export const api = {
   attachments: {
     async prepare(attachment: AttachedItem): Promise<{ ok: boolean; token_estimate?: number; skipped?: boolean; error?: string } | null> {
@@ -93,6 +95,18 @@ export const api = {
   // Assistant Chat & Inspection (Rule A)
   // --------------------------------------------------------------------------
   assistant: {
+    async preconnectProvider(model: string): Promise<void> {
+      const key = model.trim().toLowerCase();
+      if (!key || preconnectedModels.has(key)) return;
+      preconnectedModels.add(key);
+      try {
+        await callBridge('preconnect_provider', { model });
+      } catch (error) {
+        preconnectedModels.delete(key);
+        throw error;
+      }
+    },
+
     async getThreads(): Promise<AssistantThread[]> {
       const bridged = await callBridge('get_assistant_threads');
       if (bridged && Array.isArray(bridged)) return bridged;

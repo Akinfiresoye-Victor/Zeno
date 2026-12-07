@@ -30,6 +30,7 @@ import { api } from '../services/api';
 import { projectsApi } from '../services/projectsApi';
 import { ScreenshotTargetModal } from '../components/common/ScreenshotTargetModal';
 import { usePerformanceMode } from '../ui/lite';
+import { renderStreamingMarkdown } from '../utils/markdown';
 
 // Configure marked for safe external links and copyable code blocks
 (() => {
@@ -208,6 +209,45 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
   const sendPreparationLockRef = useRef(false);
   const performanceMode = usePerformanceMode();
   const isUltra = performanceMode === 'ultra';
+  useEffect(() => {
+    if (!isUltra || !currentThread) return;
+    const handleStream = (event: Event) => {
+      const detail = (event as CustomEvent<{ threadId?: string; type?: string; text?: string }>).detail;
+      if (detail?.threadId !== currentThread.id || !streamActiveRef.current) return;
+      if (detail.type === 'reset') {
+        streamTextRef.current = '';
+        setStreamPreview('');
+        if (streamTimerRef.current !== null) window.clearTimeout(streamTimerRef.current);
+        streamTimerRef.current = null;
+        return;
+      }
+      if (detail.type === 'stage') {
+        setSendingStatus(detail.text || 'Working...');
+        return;
+      }
+      if (detail.type !== 'chunk' || !detail.text) return;
+      streamTextRef.current += detail.text;
+      if (streamTimerRef.current === null) {
+        streamTimerRef.current = window.setTimeout(() => {
+          setStreamPreview(streamTextRef.current);
+          streamTimerRef.current = null;
+        }, 90);
+      }
+    };
+    window.addEventListener('zeno:chat-stream', handleStream);
+    return () => {
+      window.removeEventListener('zeno:chat-stream', handleStream);
+      if (streamTimerRef.current !== null) window.clearTimeout(streamTimerRef.current);
+      streamTimerRef.current = null;
+    };
+  }, [currentThread?.id, isUltra]);
+  useEffect(() => {
+    if (isUltra) {
+      api.assistant.preconnectProvider(activeModel).catch((error: unknown) => {
+        console.warn('Provider preconnect was unavailable:', error);
+      });
+    }
+  }, [activeModel, isUltra]);
   const updateAttachments = (update: AttachedItem[] | ((current: AttachedItem[]) => AttachedItem[])) => {
     const next = typeof update === 'function' ? update(attachmentsRef.current) : update;
     const retained = new Set(next.map((item) => item.id));
@@ -235,6 +275,10 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
     }
   });
   const [sendingStatus, setSendingStatus] = useState<string>('Thinking...');
+  const [streamPreview, setStreamPreview] = useState('');
+  const streamTextRef = useRef('');
+  const streamTimerRef = useRef<number | null>(null);
+  const streamActiveRef = useRef(false);
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(() => {
     try {
       const saved = localStorage.getItem('zeno_chat_thinking_level');
@@ -572,6 +616,9 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
         content: m.content,
       }));
 
+      streamActiveRef.current = true;
+      streamTextRef.current = '';
+      setStreamPreview('');
       const res = await api.assistant.sendMessage({
         message: text,
         history,
@@ -587,6 +634,11 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
         signal: controller.signal,
       });
 
+      streamActiveRef.current = false;
+      streamTextRef.current = '';
+      setStreamPreview('');
+      if (streamTimerRef.current !== null) window.clearTimeout(streamTimerRef.current);
+      streamTimerRef.current = null;
       if (stopRequestedRef.current) {
         return;
       }
@@ -663,6 +715,11 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
         }
       }
       if (onUpdateThreads) onUpdateThreads([...threadList]);
+      streamActiveRef.current = false;
+      streamTextRef.current = '';
+      setStreamPreview('');
+      if (streamTimerRef.current !== null) window.clearTimeout(streamTimerRef.current);
+      streamTimerRef.current = null;
       if (searchTimer) clearTimeout(searchTimer);
       setIsSending(false);
     }
@@ -1357,10 +1414,17 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
               {isSending && (
                 <div className="flex flex-col items-start" role="status" aria-live="polite">
                   <div className="mb-1 px-1 text-[12px] font-semibold text-white">Thistle</div>
-                  <div className="flex items-center gap-2.5 rounded-2xl rounded-bl-sm border border-white/10 bg-white/[0.03] px-4 py-3 text-[14px] text-white/65">
-                    <span className="live-pulse size-1.5 shrink-0 rounded-full bg-ember-500" />
-                    <span>{sendingStatus}</span>
-                  </div>
+                  {streamPreview ? (
+                    <div className="markdown-content rounded-2xl rounded-bl-sm border border-white/10 bg-white/[0.03] px-4 py-3 text-[14px] text-white/80"
+                      onClick={handleMarkdownClick}
+                      dangerouslySetInnerHTML={{ __html: renderStreamingMarkdown(streamPreview) }}
+                    />
+                  ) : (
+                    <div className="flex items-center gap-2.5 rounded-2xl rounded-bl-sm border border-white/10 bg-white/[0.03] px-4 py-3 text-[14px] text-white/65">
+                      <span className="live-pulse size-1.5 shrink-0 rounded-full bg-ember-500" />
+                      <span>{sendingStatus}</span>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

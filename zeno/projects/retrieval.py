@@ -1,11 +1,20 @@
 from __future__ import annotations
 
+import json
+import logging
+import math
+import os
 import re
+import struct
 from pathlib import Path
 from typing import Any
 
 from zeno.safety.path_validator import validate_approved_path
+from zeno.ultra.flags import enabled
+from zeno.ultra.pipeline import cached_query_embedding
 from .store import ProjectStore
+
+logger = logging.getLogger("zeno.projects.retrieval")
 
 
 class ProjectRetrieval:
@@ -81,8 +90,135 @@ class ProjectRetrieval:
                         ranked.append({"chunk_id": row[0], "path": row[1], "start_line": row[2],
                                        "end_line": row[3], "text": row[4], "score": -float(score)})
                 ranked.sort(key=lambda hit: hit["score"])
+        if enabled("query_embedding_cache"):
+            try:
+                semantic = self._semantic_search(project_id, query, k)
+                if semantic:
+                    return self._hybrid_rank(ranked, semantic, k)
+            except Exception:
+                logger.exception("Ultra semantic project retrieval failed; keeping FTS results.")
         # Ensure returned paths belong to project or a source-linked document.
         return ranked[:k]
+
+    def _semantic_search(self, project_id: str, query: str, k: int) -> list[dict[str, Any]]:
+        api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        if not api_key or api_key == "your_key_here":
+            return []
+        with self.store._connect() as conn:
+            model_row = conn.execute(
+                "SELECT e.model FROM embeddings e "
+                "JOIN chunks c ON c.id=e.chunk_id "
+                "JOIN knowledge_items i ON i.id=c.item_id "
+                "WHERE i.project_id=? AND e.vector IS NOT NULL AND e.model IS NOT NULL "
+                "LIMIT 1",
+                (project_id,),
+            ).fetchone()
+            if not model_row:
+                return []
+            model = str(model_row[0])
+            if not model.startswith("gemini-"):
+                return []
+
+        from google import genai
+        from google.genai import types
+        from zeno.ultra.flags import enabled as ultra_enabled
+        def create_client():
+            return genai.Client(api_key=api_key)
+        if ultra_enabled("provider_reuse"):
+            from zeno.ultra.provider_clients import cached_provider_client
+            client = cached_provider_client("gemini-embedding", api_key, create_client)
+        else:
+            client = create_client()
+
+        def compute_query_vector():
+            response = client.models.embed_content(
+                model=model,
+                contents=query,
+                config=types.EmbedContentConfig(task_type="RETRIEVAL_QUERY"),
+            )
+            embeddings = getattr(response, "embeddings", None) or []
+            if not embeddings:
+                raise RuntimeError("Gemini returned no query embedding.")
+            values = getattr(embeddings[0], "values", None)
+            if not values:
+                raise RuntimeError("Gemini returned an empty query embedding.")
+            return values
+
+        query_vector = cached_query_embedding(model, query, compute_query_vector)
+        with self.store._connect() as conn:
+            rows = conn.execute(
+                "SELECT c.id,c.path,c.start_line,c.end_line,c.text,e.vector "
+                "FROM embeddings e JOIN chunks c ON c.id=e.chunk_id "
+                "JOIN knowledge_items i ON i.id=c.item_id "
+                "WHERE i.project_id=? AND e.model=? AND e.vector IS NOT NULL",
+                (project_id, model),
+            ).fetchall()
+        scored: list[dict[str, Any]] = []
+        query_norm = math.sqrt(sum(value * value for value in query_vector))
+        if query_norm == 0:
+            return []
+        for row in rows:
+            vector = self._decode_embedding(row[5])
+            if len(vector) != len(query_vector):
+                continue
+            norm = math.sqrt(sum(value * value for value in vector))
+            if norm == 0:
+                continue
+            score = sum(left * right for left, right in zip(query_vector, vector)) / (query_norm * norm)
+            scored.append({
+                "chunk_id": row[0],
+                "path": row[1],
+                "start_line": row[2],
+                "end_line": row[3],
+                "text": row[4],
+                "score": score,
+            })
+        scored.sort(key=lambda hit: hit["score"], reverse=True)
+        return scored[:max(k, 1)]
+
+    @staticmethod
+    def _decode_embedding(value: Any) -> tuple[float, ...]:
+        if isinstance(value, memoryview):
+            value = value.tobytes()
+        if isinstance(value, (bytes, bytearray)):
+            try:
+                decoded = json.loads(bytes(value).decode("utf-8"))
+                if isinstance(decoded, list):
+                    return tuple(float(item) for item in decoded)
+            except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
+                pass
+            raw = bytes(value)
+            if len(raw) % 4:
+                raise ValueError("Stored embedding has an unsupported byte length.")
+            return tuple(struct.unpack(f"<{len(raw) // 4}f", raw))
+        if isinstance(value, str):
+            decoded = json.loads(value)
+            if isinstance(decoded, list):
+                return tuple(float(item) for item in decoded)
+        if isinstance(value, (list, tuple)):
+            return tuple(float(item) for item in value)
+        raise ValueError("Stored embedding has an unsupported format.")
+
+    @staticmethod
+    def _hybrid_rank(
+        lexical: list[dict[str, Any]],
+        semantic: list[dict[str, Any]],
+        k: int,
+    ) -> list[dict[str, Any]]:
+        ranked: dict[str, dict[str, Any]] = {}
+        scores: dict[str, float] = {}
+        for hits in (lexical, semantic):
+            for rank, hit in enumerate(hits, 1):
+                chunk_id = str(hit.get("chunk_id") or "")
+                if not chunk_id:
+                    continue
+                ranked.setdefault(chunk_id, hit)
+                scores[chunk_id] = scores.get(chunk_id, 0.0) + 1.0 / (60 + rank)
+        return sorted(
+            (dict(hit, score=scores[chunk_id]) for chunk_id, hit in ranked.items()),
+            key=lambda hit: hit["score"],
+            reverse=True,
+        )[:max(k, 1)]
 
     def read(self, project_id: str, path: str, line_range: list[int] | tuple[int, int] | None = None) -> dict[str, Any]:
         resolved = self._contained(project_id, path)

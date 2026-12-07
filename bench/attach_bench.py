@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare High and Ultra attachment/project paths using a simulated streaming model."""
+"""Compare all Zeno performance modes with a simulated streaming provider."""
 
 from __future__ import annotations
 
@@ -24,6 +24,13 @@ from zeno.projects.store import ProjectStore
 from zeno.ultra import attachment_retrieval
 
 CASES = ("one_file", "twenty_file_folder", "project_qa", "plain_chat")
+MODES = ("low", "medium", "high", "ultra")
+MODE_NOTES = {
+    "low": "lite UI; reduced animations/polling; IDE disabled; original chat path",
+    "medium": "lite UI; reduced animations/polling; IDE available; original chat path",
+    "high": "full UI; standard polling; original chat path",
+    "ultra": "High UI plus guarded attachment, retrieval, prompt, and provider optimizations",
+}
 
 
 class MockStreamingProvider:
@@ -175,7 +182,7 @@ def main() -> int:
         try:
             for case in CASES:
                 results[case] = {}
-                for mode in ("high", "ultra"):
+                for mode in MODES:
                     samples = [
                         run_case(case, mode, fixtures, provider)
                         for _ in range(args.runs)
@@ -191,6 +198,7 @@ def main() -> int:
             attachment_retrieval.clear_sessions()
     print(json.dumps({
         "provider": "mock-streaming",
+        "mode_notes": MODE_NOTES,
         "runs_per_case_and_mode": args.runs,
         "latency": {
             "first_byte_ms": args.first_byte_ms,

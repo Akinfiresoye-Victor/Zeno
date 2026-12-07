@@ -81,6 +81,8 @@ export interface MiniSettings {
   ollama_url: string;
   daily_token_cap: number;
   hide_on_blur: boolean;
+  voice_input_enabled: boolean;
+  voice_output_enabled: boolean;
   start_with_windows: boolean;
   paused: boolean;
   focus_mode: boolean;

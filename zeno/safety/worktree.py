@@ -13,6 +13,7 @@ import subprocess
 from typing import Optional
 
 from zeno.engine.jobs import get_windows_subprocess_kwargs
+from zeno.utils.proc import run_text
 
 
 class WorktreeError(Exception):
@@ -24,12 +25,11 @@ def is_git_repository(project_path: str | Path) -> bool:
     """Check if project_path is a valid git repository worktree."""
     try:
         p = Path(project_path).resolve()
-        res = subprocess.run(
+        res = run_text(
             ["git", "rev-parse", "--is-inside-work-tree"],
             cwd=str(p),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
             shell=False,
             timeout=5,
             **get_windows_subprocess_kwargs(),
@@ -42,12 +42,11 @@ def is_git_repository(project_path: str | Path) -> bool:
 def get_current_commit_hash(project_path: str | Path) -> str:
     """Get the current HEAD commit hash of the git repository."""
     p = Path(project_path).resolve()
-    res = subprocess.run(
+    res = run_text(
         ["git", "rev-parse", "HEAD"],
         cwd=str(p),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
         shell=False,
         timeout=5,
         **get_windows_subprocess_kwargs(),
@@ -85,12 +84,11 @@ def setup_agent_worktree(project_path: str | Path, job_id: str) -> dict[str, str
 
     # git worktree add -b <branch> <path> HEAD
     cmd = ["git", "worktree", "add", "-b", branch_name, str(worktree_dir), "HEAD"]
-    res = subprocess.run(
+    res = run_text(
         cmd,
         cwd=str(proj),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
         shell=False,
         timeout=15,
         **get_windows_subprocess_kwargs(),
@@ -121,12 +119,11 @@ def rollback_agent_worktree(
         return {"ok": False, "error": f"Worktree for job '{job_id}' does not exist."}
 
     # Check for uncommitted changes
-    status_res = subprocess.run(
+    status_res = run_text(
         ["git", "status", "--porcelain"],
         cwd=str(worktree_dir),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
         shell=False,
         timeout=5,
         **get_windows_subprocess_kwargs(),
@@ -140,12 +137,11 @@ def rollback_agent_worktree(
         }
 
     # git reset --hard <checkpoint_hash>
-    reset_res = subprocess.run(
+    reset_res = run_text(
         ["git", "reset", "--hard", checkpoint_hash],
         cwd=str(worktree_dir),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
         shell=False,
         timeout=10,
         **get_windows_subprocess_kwargs(),

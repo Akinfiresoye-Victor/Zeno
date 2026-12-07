@@ -46,7 +46,13 @@ class MiniApi:
         if not clean:
             return {"ok": False, "error": "Errand text cannot be empty."}
         ctx = context if context is not None else dict(self._last_context)
-        rec = self._app.errands.submit(clean, source=source, context=ctx)
+        transient_context = self._app.recent_conversation_context()
+        rec = self._app.errands.submit(
+            clean,
+            source=source,
+            context=ctx,
+            transient_context=transient_context,
+        )
         self._app.sync_tray_status()
         if not keep_open:
             self._app.window.hide()
@@ -94,7 +100,9 @@ class MiniApi:
             return {"ok": False, "error": "Invalid settings payload."}
 
         if "start_with_windows" in patch:
-            set_start_with_windows(bool(patch["start_with_windows"]))
+            ok, message = set_start_with_windows(bool(patch["start_with_windows"]))
+            if not ok:
+                return {"ok": False, "error": message}
 
         updated = save_mini_settings(patch)
 

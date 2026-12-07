@@ -16,6 +16,7 @@ import {
 interface SettingsDrawerProps {
   settings: MiniSettings;
   stats: MiniStats | null;
+  errorMessage?: string;
   onUpdateSettings: (patch: Record<string, unknown>) => Promise<void>;
   onClose: () => void;
 }
@@ -25,6 +26,7 @@ type SettingsTab = 'general' | 'hotkeys' | 'safety' | 'routines' | 'mascot';
 export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   settings,
   stats,
+  errorMessage,
   onUpdateSettings,
   onClose,
 }) => {
@@ -36,7 +38,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [newTrigger, setNewTrigger] = useState<MiniRoutine['trigger_type']>('schedule');
   const [newTemplate, setNewTemplate] = useState('');
   const [newTime, setNewTime] = useState('09:00');
-  const [newProactivity, setNewProactivity] = useState<MiniRoutine['proactivity']>('notify');
+  const [newProactivity, setNewProactivity] = useState<MiniRoutine['proactivity']>('approve');
   const [routineMsg, setRoutineMsg] = useState('');
 
   const loadRoutines = async () => {
@@ -142,6 +144,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       </div>
 
       <div className="mini-scroll flex-1 space-y-3 p-3">
+        {errorMessage && (
+          <div
+            role="alert"
+            className="rounded p-2 text-[11px]"
+            style={{ color: 'var(--danger)', background: 'var(--surface-1)', border: '1px solid var(--danger)' }}
+          >
+            {errorMessage}
+          </div>
+        )}
         {tab === 'general' && (
           <div className="space-y-3">
             <div className="flex items-center justify-between">
@@ -165,7 +176,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             </div>
 
             <div className="flex items-center justify-between">
-              <span>Model Routing</span>
+              <div>
+                <div className="font-medium">Choose a model route</div>
+                <div className="max-w-md text-[11px]" style={{ color: 'var(--text-2)' }}>
+                  Fast uses Gemini Flash. Smart retries with the stronger model if needed. Local-only uses Ollama on this PC and does not send prompts to Gemini. Without a Gemini key, Fast/Smart fall back to Ollama.
+                </div>
+              </div>
               <div className="flex gap-1">
                 {(['fast', 'smart', 'local'] as ModelMode[]).map((m) => (
                   <button
@@ -178,14 +194,19 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                       border: settings.model_mode === m ? '1px solid var(--ember)' : '1px solid var(--line)',
                     }}
                   >
-                    {m === 'local' ? 'Local-only' : m}
+                    {m === 'fast' ? 'Fast' : m === 'smart' ? 'Smart' : 'Local-only'}
                   </button>
                 ))}
               </div>
             </div>
 
             <label className="flex items-center justify-between cursor-pointer">
-              <span>Lite mode (no animations, destroy idle window)</span>
+              <span>
+                Lite mode
+                <span className="block text-[11px]" style={{ color: 'var(--text-2)' }}>
+                  Uses less memory by disabling animations and closing the idle command bar.
+                </span>
+              </span>
               <input
                 type="checkbox"
                 checked={settings.lite_mode}
@@ -194,13 +215,48 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             </label>
 
             <label className="flex items-center justify-between cursor-pointer">
-              <span>Hide command bar when focus is lost</span>
+              <span>
+                Hide when clicking outside
+                <span className="block text-[11px]" style={{ color: 'var(--text-2)' }}>
+                  Automatically hides the bar when another window gets focus.
+                </span>
+              </span>
               <input
                 type="checkbox"
                 checked={settings.hide_on_blur}
                 onChange={(e) => onUpdateSettings({ hide_on_blur: e.target.checked })}
               />
             </label>
+
+            <div className="space-y-2 rounded-lg p-2" style={{ background: 'var(--surface-1)', border: '1px solid var(--line)' }}>
+              <div className="font-medium">Voice</div>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>
+                  Listen when Mini opens
+                  <span className="block text-[11px]" style={{ color: 'var(--text-2)' }}>
+                    Typing stops listening. Your browser may ask for microphone access.
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.voice_input_enabled}
+                  onChange={(e) => onUpdateSettings({ voice_input_enabled: e.target.checked })}
+                />
+              </label>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>
+                  Speak spoken-request replies
+                  <span className="block text-[11px]" style={{ color: 'var(--text-2)' }}>
+                    Typed requests always receive a text reply.
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.voice_output_enabled}
+                  onChange={(e) => onUpdateSettings({ voice_output_enabled: e.target.checked })}
+                />
+              </label>
+            </div>
 
             <label className="flex items-center justify-between cursor-pointer">
               <span>Start with Windows (HKCU Run)</span>
@@ -287,20 +343,25 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         {tab === 'safety' && (
           <div className="space-y-3">
             <div className="flex items-center justify-between">
-              <span>Autonomy Level</span>
+              <div>
+                <div className="font-medium">Permission level</div>
+                <div className="max-w-md text-[11px]" style={{ color: 'var(--text-2)' }}>
+                  Ask confirms every action; Assist allows reads and asks before changes; Auto skips extra confirmation for Orchid-approved actions. Orchid still blocks unsafe actions.
+                </div>
+              </div>
               <div className="flex gap-1">
                 {(['ask', 'assist', 'auto'] as AutonomyLevel[]).map((lvl) => (
                   <button
                     key={lvl}
                     type="button"
                     onClick={() => onUpdateSettings({ autonomy: lvl })}
-                    className="rounded px-2.5 py-1 capitalize cursor-pointer"
+                    className="rounded px-2.5 py-1 cursor-pointer"
                     style={{
                       background: settings.autonomy === lvl ? 'var(--surface-3)' : 'var(--surface-1)',
                       border: settings.autonomy === lvl ? '1px solid var(--ember)' : '1px solid var(--line)',
                     }}
                   >
-                    {lvl}
+                    {lvl === 'ask' ? 'Ask first' : lvl === 'assist' ? 'Assist' : 'Auto'}
                   </button>
                 ))}
               </div>
@@ -308,15 +369,18 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
             <div className="space-y-1.5 pt-1">
               <div className="font-medium" style={{ color: 'var(--text-2)' }}>
-                Context Capture Sources
+                Information Mini may use with your request
+              </div>
+              <div className="text-[11px]" style={{ color: 'var(--text-2)' }}>
+                Turn off anything you do not want included. Captured context is sent with the request to the selected model provider.
               </div>
               {(
                 [
                   ['capture_selection', 'Selected text (safe Ctrl+C)'],
                   ['capture_clipboard', 'Clipboard text'],
                   ['capture_window', 'Active window title & process'],
-                  ['capture_workspace', 'Guessed workspace folder'],
-                  ['capture_screenshot', 'Active screen screenshot (vision models only)'],
+                  ['capture_workspace', 'Detected workspace folder'],
+                  ['capture_screenshot', 'Screen image (only sent if supported by the model)'],
                 ] as const
               ).map(([key, label]) => (
                 <label key={key} className="flex items-center justify-between cursor-pointer">

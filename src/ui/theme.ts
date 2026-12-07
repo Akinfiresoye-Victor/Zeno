@@ -1,16 +1,19 @@
 import { useSyncExternalStore } from 'react';
 
-export type Theme = 'dark' | 'light' | 'grey' | 'abyss';
+export type Theme = 'dark' | 'light' | 'grey' | 'abyss' | 'forest' | 'violet';
 
 export const THEMES: { id: Theme; label: string }[] = [
   { id: 'dark', label: 'Dark' },
   { id: 'light', label: 'Light' },
   { id: 'grey', label: 'Grey' },
   { id: 'abyss', label: 'Abyss' },
+  { id: 'forest', label: 'Forest' },
+  { id: 'violet', label: 'Violet' },
 ];
 
 export const isTheme = (value: unknown): value is Theme =>
-  value === 'dark' || value === 'light' || value === 'grey' || value === 'abyss';
+  value === 'dark' || value === 'light' || value === 'grey' || value === 'abyss' ||
+  value === 'forest' || value === 'violet';
 
 const read = (): Theme => {
   const attr = document.documentElement.getAttribute('data-theme');

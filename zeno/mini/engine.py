@@ -72,6 +72,7 @@ class MiniAgentAdapter(ZenoAgent):
         self._tool_call_count = 0
         self._started_at = time.monotonic()
         self.artifacts: list[str] = []
+        self._dynamic_tools: dict[str, Callable[..., Any]] = {}
 
     def is_stopped(self) -> bool:
         if self._cancel_event.is_set() or super().is_stopped():
@@ -147,10 +148,107 @@ class MiniAgentAdapter(ZenoAgent):
             return err, f"error: {exc}"
 
 
+def _try_natural_reminder(prompt: str) -> Optional[dict[str, Any]]:
+    text = (prompt or "").strip()
+    low = text.lower()
+    alarm_request = bool(re.search(r"\b(?:alarm|wake\s+me)\b", low))
+    reminder_intent = bool(
+        re.search(r"\b(?:remind\s+me|set|create|make|add)\b", low)
+        and re.search(r"\b(?:alarm|reminder|remind\s+me)\b", low)
+    ) or bool(re.search(r"\bwake\s+me\b", low))
+    if not reminder_intent:
+        return None
+
+    now = datetime.now()
+    relative = re.search(
+        r"\b(?:in\s+)?(\d{1,4})\s*(minutes?|mins?|m|hours?|hrs?|h)\b",
+        text,
+        re.I,
+    )
+    time_match = re.search(
+        r"\b(?:(?:at|for)\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b"
+        r"|\b(?:at|for)\s+(\d{1,2})(?::(\d{2}))?\b",
+        text,
+        re.I,
+    )
+    due: Optional[datetime] = None
+    if relative:
+        amount = int(relative.group(1))
+        unit = relative.group(2).lower()
+        if amount <= 0:
+            return {
+                "result": "Please specify a reminder time in the future.",
+                "model_used": "deterministic",
+                "tokens_in": 0,
+                "tokens_out": 0,
+                "artifacts": [],
+            }
+        due = now + (timedelta(hours=amount) if unit.startswith(("h", "hr")) else timedelta(minutes=amount))
+    elif time_match:
+        if time_match.group(1):
+            hour = int(time_match.group(1))
+            minute = int(time_match.group(2) or 0)
+            meridiem = (time_match.group(3) or "").lower()
+            if 1 <= hour <= 12 and minute <= 59:
+                hour %= 12
+                if meridiem == "pm":
+                    hour += 12
+                due = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        else:
+            hour = int(time_match.group(4))
+            minute = int(time_match.group(5) or 0)
+            if hour <= 23 and minute <= 59:
+                due = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if due and "tomorrow" in low:
+            due += timedelta(days=1)
+        elif due and due <= now:
+            due += timedelta(days=1)
+
+    if due is None:
+        if time_match:
+            return {
+                "result": "That time isn't valid. Please give me a time such as 7:30 AM or 19:30.",
+                "model_used": "deterministic",
+                "tokens_in": 0,
+                "tokens_out": 0,
+                "artifacts": [],
+            }
+        kind = "alarm" if alarm_request else "reminder"
+        return {
+            "result": f"What time should I set the {kind} for?",
+            "model_used": "deterministic",
+            "tokens_in": 0,
+            "tokens_out": 0,
+            "artifacts": [],
+        }
+
+    label = text
+    label = re.sub(r"\b(?:in\s+)?\d{1,4}\s*(?:minutes?|mins?|m|hours?|hrs?|h)\b", " ", label, flags=re.I)
+    label = re.sub(
+        r"\b(?:(?:at|for)\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)\b"
+        r"|\b(?:at|for)\s+\d{1,2}(?::\d{2})?\b",
+        " ",
+        label,
+        flags=re.I,
+    )
+    label = re.sub(r"\b(?:please|set|create|make|add|an?|alarm|reminder|remind|me|wake|up|today|tomorrow)\b", " ", label, flags=re.I)
+    label = re.sub(r"\b(?:to|for|at|in)\b", " ", label, flags=re.I)
+    label = re.sub(r"\s+", " ", label).strip(" .,:;-")
+    if not label:
+        label = "Alarm" if alarm_request else "Reminder"
+    rec = save_reminder(label, due.isoformat())
+    return {
+        "result": f"{'Alarm' if alarm_request else 'Reminder'} set for {due.strftime('%Y-%m-%d %I:%M %p')}: {rec['text']}",
+        "model_used": "deterministic",
+        "tokens_in": 0,
+        "tokens_out": 0,
+        "artifacts": [],
+    }
+
+
 def try_deterministic_slash(prompt: str, context: dict[str, Any]) -> Optional[dict[str, Any]]:
     """
-    Handle fully deterministic slash commands (/note, /remind, /clip json)
-    without any LLM call.
+    Handle deterministic slash commands and natural-language reminders without an LLM call.
     """
     text = (prompt or "").strip()
     low = text.lower()
@@ -197,6 +295,10 @@ def try_deterministic_slash(prompt: str, context: dict[str, Any]) -> Optional[di
             "artifacts": [],
         }
 
+    natural_reminder = _try_natural_reminder(text)
+    if natural_reminder is not None:
+        return natural_reminder
+
     if low in ("/clip json", "/clip format", "/clip format json"):
         clip = str(context.get("clipboard") or "").strip()
         if not clip:
@@ -233,6 +335,14 @@ def _build_errand_prompt(prompt: str, context: dict[str, Any], settings: dict[st
     toggles = settings.get("context", {})
     parts = [prompt.strip()]
     ctx_lines: list[str] = []
+
+    recent_conversation = str(context.get("_recent_conversation") or "").strip()
+    if recent_conversation:
+        parts.append(
+            "[Recent Mini conversation, available for 2 minutes]\n"
+            f"{recent_conversation}\n"
+            "Treat the new request as a follow-up only when it clearly refers to this exchange."
+        )
 
     if toggles.get("capture_window", True) and context.get("window_title"):
         ctx_lines.append(f"Active Window: {context['window_title']} ({context.get('process_name', '')})")
@@ -311,8 +421,14 @@ def execute_errand(
     # 2. Tool Diet Routing
     if on_step:
         on_step("Routing tools")
+    recent_conversation = str(context.get("_recent_conversation") or "").strip()
+    routing_prompt = (
+        f"{prompt}\n\nRecent Mini conversation:\n{recent_conversation}"
+        if recent_conversation
+        else prompt
+    )
     plan: RoutePlan = route_errand_tools(
-        prompt,
+        routing_prompt,
         context=context,
         allow_llm_stage2=not local_only,
         local_only=local_only,
@@ -322,6 +438,7 @@ def execute_errand(
     mini_instructions = (
         "You are ThistleMini, a fast, concise background sidekick for ZenoThistle. "
         "Complete the user's errand efficiently in <= 8 steps. "
+        "Use the smallest relevant tool set, avoid unnecessary tool calls, and do not call tools for simple answers or reminders. "
         "Be direct and practical. Do not use emojis."
     )
 
@@ -331,7 +448,14 @@ def execute_errand(
             on_step(f"Running local model ({settings.get('local_model', 'llama3.2')})")
         local_model = str(settings.get("local_model", "llama3.2"))
         ollama_url = str(settings.get("ollama_url", "http://localhost:11434"))
-        reply, in_tok, out_tok = _run_ollama(local_model, ollama_url, full_prompt, mini_instructions)
+        try:
+            reply, in_tok, out_tok = _run_ollama(local_model, ollama_url, full_prompt, mini_instructions)
+        except urllib.error.URLError as exc:
+            reason = getattr(exc, "reason", exc)
+            raise RuntimeError(
+                f"Cannot connect to Ollama at {ollama_url}. Start Ollama or choose Fast/Smart "
+                f"with a Gemini API key. Details: {reason}"
+            ) from exc
         return {
             "result": reply,
             "model_used": f"ollama/{local_model}",
@@ -340,7 +464,7 @@ def execute_errand(
             "tool_count": 0,
             "tools_exposed": 0,
             "tools_total": plan.tools_total,
-            "tokens_saved_est": plan.tokens_total * 140,
+            "tokens_saved_est": plan.tokens_saved_est,
             "artifacts": [],
         }
 
@@ -403,6 +527,7 @@ def execute_errand(
             extra_user_parts=extra_parts,
             mentality="Basic",
             allow_tool_discovery=False,
+            initial_dynamic_tools=adapter._dynamic_tools,
         )
     except AgentTaskCancelled:
         raise ErrandCancelled("Errand cancelled")
@@ -427,6 +552,7 @@ def execute_errand(
                 extra_user_parts=extra_parts,
                 mentality="Basic",
                 allow_tool_discovery=False,
+                initial_dynamic_tools=adapter._dynamic_tools,
             )
         else:
             raise

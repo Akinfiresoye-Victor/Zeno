@@ -6,6 +6,7 @@
 
 import {
   AssistantThread,
+  AttachedItem,
   WorkspaceFile,
   SystemTelemetry,
   ApiKeySlot,
@@ -14,6 +15,8 @@ import {
   MemorySearchResult,
   ToolCatalogItem,
 } from '../types';
+
+export { projectsApi } from './projectsApi';
 
 declare global {
   interface Window {
@@ -53,6 +56,13 @@ function assertSaved(result: any, operation: string): void {
 }
 
 export const api = {
+  study: {
+    async setImmersiveMode(enabled: boolean): Promise<void> {
+      const bridged = await callBridge('set_study_mode', { enabled });
+      if (bridged !== null) assertSaved(bridged, 'Changing Study Mode');
+    },
+  },
+
   // --------------------------------------------------------------------------
   // Assistant Chat & Inspection (Rule A)
   // --------------------------------------------------------------------------
@@ -132,11 +142,13 @@ export const api = {
       model: string;
       thinkingLevel?: string;
       customApiKey?: string;
-      attachments?: any[];
+      attachments?: AttachedItem[];
       mode?: 'chat' | 'agentic' | 'title';
       toolsEnabled?: boolean;
       pinnedTools?: string[];
       threadId?: string;
+      projectId?: string;
+      studyContext?: { name: string; path: string; content: string };
       signal?: AbortSignal;
     }): Promise<{
       reply: string;
@@ -171,6 +183,8 @@ export const api = {
           toolsEnabled: payload.toolsEnabled,
           pinnedTools: payload.pinnedTools,
           threadId: payload.threadId,
+          projectId: payload.projectId,
+          studyContext: payload.studyContext,
           attachments: payload.attachments,
         }),
       });

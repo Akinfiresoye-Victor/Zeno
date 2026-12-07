@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-export type PerformanceMode = 'low' | 'medium' | 'high';
+export type PerformanceMode = 'low' | 'medium' | 'high' | 'ultra';
 
 const LITE_STORAGE_KEY = 'zeno-lite';
 const PERF_STORAGE_KEY = 'zeno-performance-mode';
@@ -21,14 +21,19 @@ export const PERFORMANCE_MODES: { id: PerformanceMode; label: string; descriptio
     label: 'High',
     description: 'Full animations, standard polling, and full Thistle IDE experience.',
   },
+  {
+    id: 'ultra',
+    label: 'Ultra',
+    description: 'Maximum speed. Pre-reads attachments, caches aggressively and runs tasks in parallel. Uses more memory.',
+  },
 ];
 
 export const getPerformanceMode = (): PerformanceMode => {
   try {
     const attr = document.documentElement.getAttribute('data-perf');
-    if (attr === 'low' || attr === 'medium' || attr === 'high') return attr;
+    if (attr === 'low' || attr === 'medium' || attr === 'high' || attr === 'ultra') return attr;
     const saved = localStorage.getItem(PERF_STORAGE_KEY);
-    if (saved === 'low' || saved === 'medium' || saved === 'high') return saved;
+    if (saved === 'low' || saved === 'medium' || saved === 'high' || saved === 'ultra') return saved;
     if (localStorage.getItem(LITE_STORAGE_KEY) === 'true') return 'medium';
   } catch {}
   return 'high';
@@ -73,6 +78,9 @@ export const setPerformanceMode = (mode: PerformanceMode) => {
     const pyapi = (window as any).pywebview?.api;
     if (pyapi && typeof pyapi.set_lite_mode === 'function') {
       pyapi.set_lite_mode({ enabled: lite }).catch(() => {});
+    }
+    if (pyapi && typeof pyapi.set_performance_mode === 'function') {
+      pyapi.set_performance_mode({ mode }).catch(() => {});
     }
   } catch {}
 };

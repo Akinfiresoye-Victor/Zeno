@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { AssistantThread, AssistantMessage, AttachedItem, ThinkingLevel, ScreenTarget, ToolCatalogItem } from '../types';
 import { api } from '../services/api';
+import { projectsApi } from '../services/projectsApi';
 import { ScreenshotTargetModal } from '../components/common/ScreenshotTargetModal';
 
 // Configure marked for safe external links and copyable code blocks
@@ -76,6 +77,8 @@ interface AssistantPageProps {
   onSendingChange?: (sending: boolean) => void;
   pendingToolAttach?: string | null;
   onConsumedPendingTool?: () => void;
+  projectId?: string | null;
+  onExitProject?: () => void;
 }
 
 const PASTE_LINE_THRESHOLD = 50;
@@ -131,8 +134,13 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
   onSendingChange,
   pendingToolAttach,
   onConsumedPendingTool,
+  projectId,
+  onExitProject,
 }) => {
   const currentThread = threads.find((t) => t.id === activeThreadId) || null;
+  const visibleThreads = threads.filter((thread) =>
+    projectId ? thread.project_id === projectId : !thread.project_id
+  );
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('zeno_chat_sidebar_open');
@@ -499,8 +507,15 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
       || /(?:https?:\/\/|\.com|\.org|\.net|\.edu|\.gov|\.io|\.ng|\.ai)/i.test(text);
     const isMem = /(?:i am \d+ years old|my age is|remember that|save to memory|update your memory|keep in mind that|my name is)/i.test(text);
     const isCode = /(?:python|run|script|code|execute|calculate)/i.test(text);
+    const hasProjectContext = Boolean(projectId || activeThread.project_id);
+    const needsProjectAction = /\b(create|edit|write|update|delete|remove|rename|move|copy|run|execute|install|build|test|generate|save|open|launch|deploy|command|terminal|list|inspect)\b/i.test(text);
+    const useToolsForTurn = toolsEnabled && (
+      !hasProjectContext || needsProjectAction || pinnedTools.length > 0
+    );
 
-    if (thinkingLevel === 'Auto') {
+    if (hasProjectContext && !useToolsForTurn) {
+      setSendingStatus('Reading project sources and answering directly...');
+    } else if (thinkingLevel === 'Auto') {
       setSendingStatus('Auto-selecting thinking depth & running...');
     } else if (isSearch) {
       setSendingStatus('Searching the web & gathering verified sources...');
@@ -541,9 +556,10 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
         customApiKey: apiKey,
         attachments: userMsg.attachments,
         mode: 'chat',
-        toolsEnabled,
+        toolsEnabled: useToolsForTurn,
         pinnedTools: pinnedTools.length > 0 ? pinnedTools : undefined,
         threadId: activeThread.id,
+        projectId: projectId || activeThread.project_id || undefined,
         signal: controller.signal,
       });
 
@@ -650,10 +666,20 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
         messages: [],
+        project_id: projectId || undefined,
       };
       targetThreads = [targetThread, ...threads];
       onUpdateThreads?.(targetThreads);
       onSelectThread(targetThread.id);
+    }
+
+    const targetProjectId = projectId || targetThread.project_id;
+    if (targetProjectId) {
+      try {
+        await projectsApi.linkThread(targetProjectId, targetThread.id);
+      } catch (error) {
+        console.error('Could not link conversation to its project:', error);
+      }
     }
 
     const updatedMessages = [...(targetThread.messages || []), userMsg];
@@ -841,7 +867,7 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
           </div>
 
           <nav className="flex-1 overflow-y-auto pb-3" aria-label="Conversations">
-            {groupByDay(threads.filter((t) => Array.isArray(t.messages) && t.messages.length > 0)).map(([label, items]) => (
+            {groupByDay(visibleThreads.filter((t) => Array.isArray(t.messages) && t.messages.length > 0)).map(([label, items]) => (
               <div key={label} className="mb-3">
                 <h2 className="px-4 py-1 text-xs font-medium text-white/50">{label}</h2>
                 {items.map((t) => {
@@ -866,7 +892,7 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
               >
                 {isSelected && <span className="absolute inset-y-1.5 left-0 w-0.5 bg-white" />}
                 <span className="truncate pr-2">{t.title}</span>
-                {threads.length > 1 && (
+                {visibleThreads.length > 1 && (
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
@@ -924,6 +950,12 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
               <Plus size={14} strokeWidth={1.75} />
               <span>New chat</span>
             </button>
+          </div>
+        )}
+        {projectId && (
+          <div className="flex items-center justify-between border-b border-flare-500/25 bg-flare-950/20 px-4 py-2 text-[12px] text-white/75">
+            <span>Project conversation · isolated from regular chats</span>
+            <button type="button" className="text-white/60 hover:text-white" onClick={onExitProject}>Leave project</button>
           </div>
         )}
         <div className="flex-1 overflow-y-auto">

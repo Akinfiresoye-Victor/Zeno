@@ -6,6 +6,7 @@ import {
   SystemTelemetry,
 } from './types';
 import { api } from './services/api';
+import { projectsApi } from './services/projectsApi';
 import { Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
 import { AssistantPage } from './pages/AssistantPage';
@@ -16,6 +17,8 @@ import { MemoryPage } from './pages/MemoryPage';
 import { MascotPage } from './pages/MascotPage';
 import { ThistleMiniPage } from './pages/ThistleMiniPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { ProjectsPage } from './pages/ProjectsPage';
+import { StudyPage } from './pages/StudyPage';
 import { FileViewerModal } from './components/common/FileViewerModal';
 import { MascotProvider } from './components/mascot/MascotProvider';
 import { MascotOverlay } from './components/mascot/MascotOverlay';
@@ -73,6 +76,8 @@ export default function App() {
   const [telemetry, setTelemetry] = useState<SystemTelemetry | null>(null);
   const [threads, setThreads] = useState<AssistantThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string>('');
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [isStudyImmersive, setIsStudyImmersive] = useState(false);
   const [startupError, setStartupError] = useState('');
   const [viewerPath, setViewerPath] = useState<string | null>(null);
   const [pendingToolAttach, setPendingToolAttach] = useState<string | null>(null);
@@ -130,7 +135,9 @@ export default function App() {
       try {
         const loadedThreads = await api.assistant.getThreads();
         const nonEmpty = Array.isArray(loadedThreads)
-          ? loadedThreads.filter((t) => Array.isArray(t.messages) && t.messages.length > 0)
+          ? loadedThreads.filter((t) =>
+              (Array.isArray(t.messages) && t.messages.length > 0) || Boolean(t.project_id)
+            )
           : [];
         setThreads(nonEmpty);
         // Always start on a fresh standby chat without saving an empty conversation
@@ -238,9 +245,12 @@ export default function App() {
   const memoryModel = activeModel.toLowerCase().startsWith('gemini-')
     ? activeModel
     : 'gemini-3.5-flash-lite';
+  const immersiveStudy = activeTab === 'study' && isStudyImmersive;
 
   const handleSelectThread = (threadId: string) => {
     setActiveThreadId(threadId);
+    const thread = threads.find((item) => item.id === threadId);
+    if (thread) setActiveProjectId(thread.project_id || null);
   };
 
   const handleCreateThread = () => {
@@ -253,19 +263,21 @@ export default function App() {
       await api.assistant.deleteThread(threadId);
       const updated = threads.filter((t) => t.id !== threadId);
 
-      // Fix: deleting the last conversation used to leave the app pointing at a
-      // thread that no longer exists. Start a fresh one instead.
+      const scopedThreads = updated.filter((thread) =>
+        activeProjectId ? thread.project_id === activeProjectId : !thread.project_id
+      );
+      if (activeThreadId === threadId) {
+        setActiveThreadId(scopedThreads[0]?.id || '');
+      }
       if (updated.length === 0) {
         const created = await api.assistant.createThread('New Conversation');
         setThreads([created]);
         setActiveThreadId(created.id);
+        setActiveProjectId(null);
         return;
       }
 
       setThreads(updated);
-      if (activeThreadId === threadId) {
-        setActiveThreadId(updated[0].id);
-      }
     } catch (err: any) {
       setStartupError(`Could not delete conversation: ${err.message}`);
     }
@@ -290,10 +302,10 @@ export default function App() {
     {/* Pure black shell. No select-none here: text stays selectable and
         index.css makes only buttons, nav and labels non-selectable. */}
     <div className="flex h-screen w-screen overflow-hidden bg-black text-white font-sans">
-      <Sidebar activeTab={activeTab} onSelectTab={setActiveTab} />
+      {!immersiveStudy && <Sidebar activeTab={activeTab} onSelectTab={setActiveTab} />}
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <Header
+        {!immersiveStudy && <Header
           activeTab={activeTab}
           activeModel={activeModel}
           availableModels={availableModels}
@@ -308,9 +320,9 @@ export default function App() {
           }}
           isModelLocked={isGenerating}
           telemetry={telemetry}
-        />
+        />}
 
-        {startupError && (
+        {startupError && !immersiveStudy && (
           <div
             role="alert"
             className="flex items-start justify-between gap-4 border-b border-flare-500/40 bg-flare-950/70 px-5 py-2.5 text-[13px] text-flare-200"
@@ -340,6 +352,46 @@ export default function App() {
               onSendingChange={setIsGenerating}
               pendingToolAttach={pendingToolAttach}
               onConsumedPendingTool={() => setPendingToolAttach(null)}
+              projectId={activeProjectId}
+              onExitProject={() => {
+                setActiveProjectId(null);
+                setActiveThreadId('');
+              }}
+            />
+          </div>
+
+          <div className={`flex min-w-0 flex-1 overflow-hidden ${activeTab === 'projects' ? '' : 'hidden'}`}>
+            <ProjectsPage
+              isActive={activeTab === 'projects'}
+              onOpenChat={async (projectId, threadId) => {
+                if (threadId) {
+                  setActiveProjectId(projectId);
+                  setActiveThreadId(threadId);
+                  setActiveTab('assistant');
+                  await projectsApi.update(projectId, { last_opened_at: Date.now() / 1000 });
+                  return;
+                }
+                const thread = await api.assistant.createThread('New project conversation');
+                const tagged = { ...thread, project_id: projectId };
+                const updated = [tagged, ...threads.filter((item) => item.id !== tagged.id)];
+                setThreads(updated);
+                setActiveProjectId(projectId);
+                setActiveThreadId(tagged.id);
+                await projectsApi.linkThread(projectId, tagged.id);
+                await projectsApi.update(projectId, { last_opened_at: Date.now() / 1000 });
+                setActiveTab('assistant');
+              }}
+              onOpenFile={(path) => setViewerPath(path)}
+            />
+          </div>
+
+          <div className={`flex min-w-0 flex-1 overflow-hidden ${activeTab === 'study' ? '' : 'hidden'}`}>
+            <StudyPage
+              activeModel={activeModel}
+              apiKey={chatApiKey}
+              projectId={activeProjectId}
+              isImmersive={isStudyImmersive}
+              onImmersiveChange={setIsStudyImmersive}
             />
           </div>
 
@@ -403,7 +455,7 @@ export default function App() {
           onFileSaved={() => setFilesRefreshKey((k) => k + 1)}
         />
       )}
-      <MascotOverlay />
+      {!immersiveStudy && <MascotOverlay />}
     </div>
     </MascotProvider>
   );

@@ -93,6 +93,8 @@ class ZenoAgent:
         self.human_review_callback = human_review_callback
 
         self._stop_event = threading.Event()
+        self._active_client: Any | None = None
+        self._active_client_lock = threading.Lock()
         self.active_model = DEFAULT_MODEL
         self.thinking_level = DEFAULT_THINKING_LEVEL
         self.auto_switch_enabled = True
@@ -105,6 +107,13 @@ class ZenoAgent:
 
     def stop(self) -> None:
         self._stop_event.set()
+        with self._active_client_lock:
+            client = self._active_client
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                logging.warning("Failed to close active model client while stopping agent.", exc_info=True)
 
     def is_stopped(self) -> bool:
         return self._stop_event.is_set()
@@ -218,11 +227,13 @@ class ZenoAgent:
         extra_user_parts: Optional[list[dict[str, Any]]] = None,
         mentality: str = "Medium",
         allow_tool_discovery: bool = False,
+        initial_dynamic_tools: Optional[dict[str, Callable[..., Any]]] = None,
+        suppress_global_memory: bool = False,
     ) -> tuple[str, int, int]:
         self.tools_used = []
         self.touched_files = []
         self.last_verification = None
-        self._dynamic_tools: dict[str, Callable[..., Any]] = {}
+        self._dynamic_tools = dict(initial_dynamic_tools or {})
         verification_retried = False
         try:
             from google import genai
@@ -355,7 +366,7 @@ class ZenoAgent:
                 except Exception:
                     pass
 
-            memory_block = format_memory_for_prompt()
+            memory_block = "" if suppress_global_memory else format_memory_for_prompt()
             sys_inst = f"{SYSTEM_PROMPT}{memory_block}"
             if limit_reached:
                 sys_inst += (
@@ -394,11 +405,20 @@ class ZenoAgent:
                 c_model = gemini_candidates[candidate_index]
                 candidate_index += 1
                 try:
-                    response = client.models.generate_content(
-                        model=c_model,
-                        contents=contents,
-                        config=config,
-                    )
+                    with self._active_client_lock:
+                        if self.is_stopped():
+                            raise AgentTaskCancelled()
+                        self._active_client = client
+                    try:
+                        response = client.models.generate_content(
+                            model=c_model,
+                            contents=contents,
+                            config=config,
+                        )
+                    finally:
+                        with self._active_client_lock:
+                            if self._active_client is client:
+                                self._active_client = None
                     model_name = c_model
                     break
                 except Exception as sdk_err:
@@ -427,6 +447,9 @@ class ZenoAgent:
                             raise AgentTaskCancelled()
                         continue
                     raise sdk_err
+
+            if self.is_stopped():
+                raise AgentTaskCancelled()
 
             if response is None:
                 if last_sdk_exc:

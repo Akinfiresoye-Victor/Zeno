@@ -7,6 +7,16 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import threading
+
+_notifications_suppressed = threading.Event()
+
+
+def set_desktop_notifications_suppressed(suppressed: bool) -> None:
+    if suppressed:
+        _notifications_suppressed.set()
+    else:
+        _notifications_suppressed.clear()
 
 
 def send_desktop_notification(title: str, message: str) -> bool:
@@ -14,7 +24,7 @@ def send_desktop_notification(title: str, message: str) -> bool:
     Display a Windows native desktop notification toast.
     Attempts winotify first; falls back to Windows PowerShell toast.
     """
-    if sys.platform != "win32":
+    if _notifications_suppressed.is_set() or sys.platform != "win32":
         return False
 
     # 1. Attempt winotify

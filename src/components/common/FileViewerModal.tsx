@@ -34,7 +34,7 @@ const css = `
 .fv-btn:hover { background: var(--surface-2); }
 .fv-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .fv-body { flex: 1; display: flex; flex-direction: column; overflow: hidden; padding: 16px 20px; user-select: text; }
-.fv .markdown-content { font-size: 15px; line-height: 24px; color: var(--text); }
+.fv .markdown-content { width: 100%; max-width: none; font-size: 15px; line-height: 24px; color: var(--text); }
 .fv .markdown-content pre { padding: 12px; overflow-x: auto; background: var(--surface-1); border: 1px solid var(--line); border-radius: 6px; }
 .fv .markdown-content a { color: inherit; text-decoration: underline; }
 .fv .markdown-content th, .fv .markdown-content td { padding: 4px 12px 4px 0; border-bottom: 1px solid var(--line); text-align: left; }

@@ -13,6 +13,8 @@ interface HeaderProps {
 
 const TITLES: Record<NavigationTab, string> = {
   assistant: 'Chat',
+  projects: 'Projects',
+  study: 'Study desk',
   ide: 'Thistle IDE',
   files: 'Workspace files',
   tools: 'Tools',

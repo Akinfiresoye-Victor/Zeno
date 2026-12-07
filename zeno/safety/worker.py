@@ -20,6 +20,7 @@ import uuid
 import psutil
 
 from zeno.safety.database import get_db_connection, record_action_log
+from zeno.utils.proc import popen_text
 
 MAX_CONCURRENT_JOBS = 2
 DEFAULT_JOB_TIMEOUT = 60
@@ -193,12 +194,11 @@ def _job_worker_wrapper(
 
                 from zeno.engine.jobs import get_windows_subprocess_kwargs
 
-                proc = subprocess.Popen(
+                proc = popen_text(
                     cmd_args,
                     cwd=cwd,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
-                    text=True,
                     shell=False,
                     **get_windows_subprocess_kwargs(),
                 )

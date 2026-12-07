@@ -11,10 +11,19 @@ from typing import Callable, Optional
 
 import pystray
 from pystray import MenuItem as Item
+from pystray._base import Icon as BaseIcon
 
 from zeno.mini.mascot_tray import TrayStatus, TrayStyle, render_tray_icon
 
 logger = logging.getLogger("zeno.mini.tray")
+
+
+def _state_int(state: dict[str, object], key: str) -> int:
+    value = state.get(key, 0)
+    if isinstance(value, int):
+        return value
+    logger.warning("Ignoring non-integer tray state value for %s.", key)
+    return 0
 
 
 class MiniTray:
@@ -40,7 +49,7 @@ class MiniTray:
         self._on_quit = on_quit
         self._get_state = get_state
 
-        self._icon: Optional[pystray.Icon] = None
+        self._icon: Optional[BaseIcon] = None
         self._thread: Optional[threading.Thread] = None
         self._status: TrayStatus = "idle"
         self._style: TrayStyle = "logo"
@@ -56,8 +65,8 @@ class MiniTray:
 
         def _stats_label(_item: Item) -> str:
             st = self._get_state()
-            saved = int(st.get("tokens_saved_est", 0) or 0)
-            active = int(st.get("active_count", 0) or 0)
+            saved = _state_int(st, "tokens_saved_est")
+            active = _state_int(st, "active_count")
             return f"Active: {active} | Diet saved: ~{saved:,} tok"
 
         return pystray.Menu(
@@ -123,8 +132,8 @@ class MiniTray:
                 def _revert() -> None:
                     st = self._get_state()
                     if st.get("paused"):
-                        self.set_status("paused", active_count=int(st.get("active_count", 0) or 0))
-                    elif int(st.get("active_count", 0) or 0) == 0:
+                        self.set_status("paused", active_count=_state_int(st, "active_count"))
+                    elif _state_int(st, "active_count") == 0:
                         self.set_status("idle", active_count=0)
 
                 self._done_revert_timer = threading.Timer(10.0, _revert)

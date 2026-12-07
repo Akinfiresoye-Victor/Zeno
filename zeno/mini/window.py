@@ -24,9 +24,9 @@ from zeno.settings import BASE_DIR
 
 logger = logging.getLogger("zeno.mini.window")
 
-BAR_WIDTH = 720
-BAR_COLLAPSED_HEIGHT = 76
-BAR_EXPANDED_HEIGHT = 480
+BAR_WIDTH = 430
+BAR_COLLAPSED_HEIGHT = 64
+BAR_EXPANDED_HEIGHT = 360
 LITE_IDLE_DESTROY_SECONDS = 600  # 10 minutes
 
 

@@ -6,6 +6,7 @@ import json
 import tempfile
 import threading
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 import unittest
 from urllib.request import Request, urlopen
 
@@ -83,6 +84,12 @@ class TestDesktopPersistenceRoutes(unittest.TestCase):
         self.assertEqual(self.api.permissions, updated_permissions)
         self.assertEqual(self.api.threads, updated_threads)
         self.assertEqual(self.api.memory, updated_memory)
+
+    def test_html_is_not_cached_even_with_build_query(self) -> None:
+        Path(self.temp_dir.name, "index.html").write_text("<html>latest</html>", encoding="utf-8")
+        with urlopen(f"{self.base_url}/index.html?v=build-123") as response:
+            self.assertEqual(response.read(), b"<html>latest</html>")
+            self.assertIn("no-store", response.headers["Cache-Control"])
 
 
 if __name__ == "__main__":

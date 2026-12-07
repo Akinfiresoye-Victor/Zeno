@@ -89,6 +89,7 @@ export const IdeAgentPanel: React.FC<IdeAgentPanelProps> = ({
   const [input, setInput] = useState('');
   const [includeActiveFile, setIncludeActiveFile] = useState(true);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [stopRequested, setStopRequested] = useState(false);
   const [busyMsgId, setBusyMsgId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -101,6 +102,7 @@ export const IdeAgentPanel: React.FC<IdeAgentPanelProps> = ({
   useEffect(() => {
     if (!isSending) {
       setElapsedSec(0);
+      setStopRequested(false);
       return;
     }
     const timer = setInterval(() => setElapsedSec((s) => s + 1), 1000);
@@ -315,7 +317,7 @@ export const IdeAgentPanel: React.FC<IdeAgentPanelProps> = ({
             <div className="flex items-center justify-between gap-2 text-ember-400">
               <div className="flex items-center gap-2 font-medium">
                 <Loader2 size={13} className="animate-spin" />
-                <span>ZenoThistle is working...</span>
+                <span>{stopRequested ? 'Stop requested; stopping safely...' : 'ZenoThistle is working...'}</span>
               </div>
               <span className="font-mono text-[10px] opacity-80">{elapsedSec}s</span>
             </div>
@@ -368,9 +370,14 @@ export const IdeAgentPanel: React.FC<IdeAgentPanelProps> = ({
           {isSending ? (
             <button
               type="button"
-              onClick={onStop}
-              title="Stop agent"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control border border-flare-500/40 bg-flare-950/60 text-flare-300 hover:bg-flare-900/60"
+              onClick={() => {
+                if (stopRequested) return;
+                setStopRequested(true);
+                onStop();
+              }}
+              disabled={stopRequested}
+              title={stopRequested ? 'Stop requested' : 'Stop agent'}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control border border-flare-500/40 bg-flare-950/60 text-flare-300 hover:bg-flare-900/60 disabled:opacity-50"
             >
               <Square size={13} />
             </button>

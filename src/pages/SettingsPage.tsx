@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { Zap } from 'lucide-react';
 import { ApiKeySlot } from '../types';
 import { api } from '../services/api';
 import { setTheme as applyGlobalTheme, THEMES, useTheme, Theme } from '../ui/theme';
@@ -237,7 +238,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </div>
               <div className="set-field" style={{ marginTop: 16 }}>
                 <span className="set-label" id="set-perf">Performance mode</span>
-                <div className="set-segmented" role="group" aria-labelledby="set-perf">
+                <div className="set-segmented set-perf-segmented" role="group" aria-labelledby="set-perf">
                   {PERFORMANCE_MODES.map((m) => (
                     <button
                       key={m.id}
@@ -245,9 +246,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       aria-pressed={perfMode === m.id}
                       onClick={() => {
                         setPerformanceMode(m.id);
-                        mascotBus.emit({ type: 'lite_toggled', enabled: m.id !== 'high' });
+                        mascotBus.emit({ type: 'lite_toggled', enabled: m.id === 'low' || m.id === 'medium' });
                       }}
                     >
+                      {m.id === 'ultra' && <Zap size={13} aria-hidden="true" />}
                       {m.label}
                     </button>
                   ))}

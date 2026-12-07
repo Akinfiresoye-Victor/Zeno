@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { marked } from 'marked';
 import { CodeEditorViewer } from './CodeEditorViewer';
+import { sanitizeMarkdownHtml } from '../../../utils/markdown';
 
 interface MarkdownViewerProps {
   initialText: string;
@@ -8,36 +9,15 @@ interface MarkdownViewerProps {
   onSave?: (newText: string) => Promise<void>;
 }
 
-const SAFE_TAGS = new Set(
-  'a p br hr h1 h2 h3 h4 h5 h6 ul ol li pre code blockquote em strong del table thead tbody tr th td img input'.split(' ')
-);
-
-const sanitize = (html: string): string => {
-  const doc = new DOMParser().parseFromString(html, 'text/html');
-  Array.from(doc.body.querySelectorAll('*')).forEach((el) => {
-    const tag = el.tagName.toLowerCase();
-    if (!SAFE_TAGS.has(tag)) {
-      if (['script', 'style', 'iframe', 'object', 'template'].includes(tag)) el.remove();
-      else el.replaceWith(...Array.from(el.childNodes));
-      return;
-    }
-    Array.from(el.attributes).forEach(({ name, value }) => {
-      const ok =
-        ['alt', 'title', 'class', 'align', 'start', 'checked', 'disabled'].includes(name) ||
-        (name === 'type' && value === 'checkbox') ||
-        (name === 'href' && /^(#|mailto:|https?:)/i.test(value)) ||
-        (name === 'src' && /^data:image\//i.test(value));
-      if (!ok) el.removeAttribute(name);
-    });
-  });
-  return doc.body.innerHTML;
-};
-
 export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ initialText, fileName, onSave }) => {
   const [mode, setMode] = useState<'preview' | 'edit'>('preview');
   const [text, setText] = useState(initialText);
 
-  const rendered = useMemo(() => sanitize(marked.parse(text) as string), [text]);
+  useEffect(() => {
+    setText(initialText);
+  }, [initialText]);
+
+  const rendered = useMemo(() => sanitizeMarkdownHtml(marked.parse(text) as string), [text]);
 
   return (
     <div className="flex h-full flex-col gap-3">

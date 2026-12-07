@@ -17,6 +17,7 @@ from typing import Any
 
 from zeno.engine.jobs import get_windows_subprocess_kwargs
 from zeno.settings import DEFAULT_WORKSPACE_DIR
+from zeno.utils.proc import run_text
 
 _SKIP_DIRS = {
     ".git",
@@ -218,11 +219,10 @@ def run_ide_file(
 
     started = time.perf_counter()
     try:
-        proc = subprocess.run(
+        proc = run_text(
             cmd,
             cwd=str(cwd),
             capture_output=True,
-            text=True,
             timeout=timeout_seconds,
             shell=False,
             **get_windows_subprocess_kwargs(),
@@ -341,11 +341,10 @@ def run_manual_terminal_command(
         else:
             shell_cmd = ["bash", "-lc", raw_cmd]
 
-        proc = subprocess.run(
+        proc = run_text(
             shell_cmd,
             cwd=str(active_cwd),
             capture_output=True,
-            text=True,
             timeout=timeout_seconds,
             shell=False,
             **get_windows_subprocess_kwargs(),
@@ -579,11 +578,10 @@ def gladiolus_generate_and_run_tests(
     if test_path.suffix.lower() == ".py":
         py_exe = _resolve_python_executable(project_dir)
         # Prefer pytest if installed in that python environment, else run unittest/pytest fallback
-        check_pytest = subprocess.run(
+        check_pytest = run_text(
             [py_exe, "-m", "pytest", "--version"],
             cwd=str(project_dir),
             capture_output=True,
-            text=True,
             timeout=10,
             shell=False,
             **get_windows_subprocess_kwargs(),
@@ -616,11 +614,10 @@ def gladiolus_generate_and_run_tests(
         run_cmd = ["node", "--test", str(test_path)]
 
     try:
-        proc = subprocess.run(
+        proc = run_text(
             run_cmd,
             cwd=str(project_dir),
             capture_output=True,
-            text=True,
             timeout=45,
             shell=False,
             **get_windows_subprocess_kwargs(),

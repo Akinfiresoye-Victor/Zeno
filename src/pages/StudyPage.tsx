@@ -600,8 +600,12 @@ const StudyPane: React.FC<{
         status: 'preparing',
       };
       updateAttachment(id, item);
-      if (!isImage) await api.attachments.prepare(item);
-      updateAttachment(id, { status: 'ready', statusError: undefined });
+      const preparation = !isImage ? await api.attachments.prepare(item) : null;
+      updateAttachment(id, {
+        status: 'ready',
+        statusError: undefined,
+        preparationMs: preparation?.preparation_ms,
+      });
       retryPreparationRef.current.delete(id);
     } catch (error) {
       const message = error instanceof Error ? error.message : `Could not prepare ${file.name}.`;
@@ -695,6 +699,7 @@ const StudyPane: React.FC<{
         preparationNote: notes.join(' '),
         folder_session_id: manifest.session_id,
         folder_path: path,
+        preparationMs: manifest.preparation_ms,
       });
       retryPreparationRef.current.delete(id);
     } catch (error) {

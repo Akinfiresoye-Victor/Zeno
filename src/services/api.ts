@@ -56,14 +56,24 @@ function assertSaved(result: any, operation: string): void {
 }
 
 const preconnectedModels = new Set<string>();
+let timingOverlayEnabled = false;
 
 export const api = {
   attachments: {
-    async prepare(attachment: AttachedItem): Promise<{ ok: boolean; token_estimate?: number; skipped?: boolean; error?: string } | null> {
+    async prepare(attachment: AttachedItem): Promise<{
+      ok: boolean;
+      token_estimate?: number;
+      skipped?: boolean;
+      error?: string;
+      preparation_ms?: number;
+    } | null> {
+      const started = timingOverlayEnabled ? performance.now() : 0;
       const bridged = await callBridge('prepare_attachment', { attachment });
       if (bridged === null) return null;
       if (bridged.ok === false) throw new Error(bridged.error || 'Could not prepare attachment.');
-      return bridged;
+      return timingOverlayEnabled
+        ? { ...bridged, preparation_ms: performance.now() - started }
+        : bridged;
     },
 
     async prepareFolder(path: string): Promise<{
@@ -76,11 +86,15 @@ export const api = {
       file_count?: number;
       total_bytes?: number;
       error?: string;
+      preparation_ms?: number;
     }> {
+      const started = timingOverlayEnabled ? performance.now() : 0;
       const bridged = await callBridge('prepare_attachment_folder', { path });
       if (bridged === null) throw new Error('Folder attachments are available only in the desktop app.');
       if (bridged.ok === false) throw new Error(bridged.error || 'Could not prepare the selected folder.');
-      return bridged;
+      return timingOverlayEnabled
+        ? { ...bridged, preparation_ms: performance.now() - started }
+        : bridged;
     },
   },
 
@@ -95,6 +109,11 @@ export const api = {
   // Assistant Chat & Inspection (Rule A)
   // --------------------------------------------------------------------------
   assistant: {
+    async setTimingOverlayVisible(visible: boolean): Promise<void> {
+      timingOverlayEnabled = visible;
+      await callBridge('set_ultra_timing_overlay', { visible });
+    },
+
     async preconnectProvider(model: string): Promise<void> {
       const key = model.trim().toLowerCase();
       if (!key || preconnectedModels.has(key)) return;

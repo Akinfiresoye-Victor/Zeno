@@ -9,6 +9,7 @@ import { api } from './services/api';
 import { projectsApi } from './services/projectsApi';
 import { Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
+import { UltraTimingOverlay } from './components/layout/UltraTimingOverlay';
 import { AssistantPage } from './pages/AssistantPage';
 import { ThistleIdePage } from './pages/ThistleIdePage';
 import { FilesPage } from './pages/FilesPage';
@@ -456,6 +457,7 @@ export default function App() {
         />
       )}
       {!immersiveStudy && <MascotOverlay />}
+      <UltraTimingOverlay isUltra={perfMode === 'ultra'} />
     </div>
     </MascotProvider>
   );

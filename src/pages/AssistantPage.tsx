@@ -870,7 +870,10 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
           ...(isUltra ? { status: 'preparing' as const } : {}),
         };
         updateAttachment(id, item);
-        if (isUltra && !isImage) await api.attachments.prepare(item);
+        const preparation = isUltra && !isImage ? await api.attachments.prepare(item) : null;
+        if (preparation?.preparation_ms !== undefined) {
+          updateAttachment(id, { preparationMs: preparation.preparation_ms });
+        }
         updateAttachment(id, { status: isUltra ? 'ready' : undefined, statusError: undefined });
         retryPreparationRef.current.delete(id);
       } catch (error) {
@@ -951,6 +954,7 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
         preparationNote: notes.join(' '),
         folder_session_id: manifest.session_id,
         folder_path: path,
+        preparationMs: manifest.preparation_ms,
       });
       retryPreparationRef.current.delete(id);
     } catch (error) {
@@ -1036,7 +1040,10 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
       updateAttachments((prev) => [...prev, item]);
       if (isUltra) {
         const preparation = api.attachments.prepare(item)
-          .then(() => updateAttachment(item.id, { status: 'ready' }))
+          .then((result) => updateAttachment(item.id, {
+            status: 'ready',
+            preparationMs: result?.preparation_ms,
+          }))
           .catch((error: unknown) => {
             updateAttachment(item.id, {
               status: 'error',
@@ -1047,7 +1054,10 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
         retryPreparationRef.current.set(item.id, () => {
           updateAttachment(item.id, { status: 'preparing', statusError: undefined });
           const retry = api.attachments.prepare(item)
-            .then(() => updateAttachment(item.id, { status: 'ready' }))
+            .then((result) => updateAttachment(item.id, {
+              status: 'ready',
+              preparationMs: result?.preparation_ms,
+            }))
             .catch((error: unknown) => updateAttachment(item.id, {
               status: 'error',
               statusError: error instanceof Error ? error.message : 'Could not prepare pasted content.',

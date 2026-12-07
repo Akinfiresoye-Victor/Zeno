@@ -505,6 +505,7 @@ def prepare_turn(
     thread_id: str,
     question: str,
     attachments: list[dict[str, Any]],
+    timing: Any = None,
 ) -> dict[str, Any] | None:
     """Select the original small-attachment path or prepare retrieval for large inputs."""
     if not thread_id or not is_ultra() or not enabled("folder_retrieval"):
@@ -581,8 +582,14 @@ def prepare_turn(
             if manifest:
                 manifest_lines.append(manifest)
         hits: list[dict[str, Any]] = []
-        for index in indexes:
-            hits.extend(index.search(question, limit=8))
+        if timing is not None:
+            timing.start_stage("retrieval")
+        try:
+            for index in indexes:
+                hits.extend(index.search(question, limit=8))
+        finally:
+            if timing is not None:
+                timing.end_stage("retrieval")
         hits.sort(key=lambda hit: float(hit.get("score", 0)))
 
         included: list[str] = []

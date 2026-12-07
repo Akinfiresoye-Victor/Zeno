@@ -20,6 +20,7 @@ from zeno.ultra.pipeline import (
 )
 from zeno.ultra.provider_clients import clear_thread_clients
 from zeno.ultra.tool_packs import UltraToolPackRouter
+from zeno.ultra.timing import TurnTiming
 
 
 class TestUltraPipeline(unittest.TestCase):
@@ -132,6 +133,34 @@ class TestUltraPipeline(unittest.TestCase):
 
     def test_provider_client_cleanup_handles_an_empty_cache(self) -> None:
         clear_thread_clients()
+
+    def test_timing_overlay_emits_stage_and_turn_metrics(self) -> None:
+        emitted: list[dict] = []
+        timer = TurnTiming(overlay=True, emit=emitted.append)
+        timer.start_stage("prompt_build")
+        time.sleep(0.002)
+        timer.end_stage("prompt_build")
+        timer.mark_first_token()
+        timer.set("tools_sent", 3)
+        metrics = timer.finish({"inputTokens": 128})
+
+        self.assertIsNotNone(metrics)
+        self.assertEqual(len(emitted), 1)
+        self.assertEqual(emitted[0]["prompt_tokens"], 128)
+        self.assertEqual(emitted[0]["tools_sent"], 3)
+        self.assertGreater(emitted[0]["prompt_build_ms"], 0)
+        self.assertIsNotNone(emitted[0]["time_to_first_token_ms"])
+
+    def test_inactive_timing_has_no_clock_cost(self) -> None:
+        from unittest.mock import patch
+        from zeno.ultra import timing
+
+        with patch.object(timing.time, "perf_counter", side_effect=AssertionError("clock should be idle")):
+            timer = TurnTiming()
+            timer.start_stage("prompt_build")
+            timer.end_stage("prompt_build")
+            timer.mark_first_token()
+            self.assertIsNone(timer.finish())
 
     def test_project_context_separates_static_instructions_from_current_date(self) -> None:
         perf_mode.set_mode("ultra")

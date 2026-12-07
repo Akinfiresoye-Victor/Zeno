@@ -80,9 +80,18 @@ def build_project_context(project_id: str, user_message: str, model_info: dict[s
                 return ""
         readers.append(("global_memory", read_global_memory))
     if mode != "FULL":
+        def read_project_retrieval() -> list[dict[str, Any]]:
+            timing = model_info.get("_ultra_timing")
+            if timing is not None:
+                timing.start_stage("retrieval")
+            try:
+                return ProjectRetrieval(store).search(project_id, user_message, k=6)
+            finally:
+                if timing is not None:
+                    timing.end_stage("retrieval")
         readers.append((
             "retrieval",
-            lambda: ProjectRetrieval(store).search(project_id, user_message, k=6),
+            read_project_retrieval,
         ))
     if enabled("project_cache"):
         from zeno.ultra.pipeline import run_ordered_parallel

@@ -58,6 +58,7 @@ export interface AttachedItem {
   status?: 'preparing' | 'ready' | 'error';
   statusError?: string;
   preparationNote?: string;
+  preparationMs?: number;
   folder_session_id?: string;
   folder_path?: string;
 }

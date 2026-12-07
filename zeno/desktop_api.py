@@ -161,6 +161,7 @@ class ZenoDesktopApi(ProjectsApi):
         self._ultra_jobs = None
         self._active_stream_ids: set[str] = set()
         self._active_stream_lock = threading.Lock()
+        self._timing_overlay_visible = False
 
     def _get_ultra_background_runner(self):
         if self._ultra_background is None:
@@ -188,6 +189,16 @@ class ZenoDesktopApi(ProjectsApi):
         except Exception:
             logger.exception("Could not queue an Ultra background task.")
             return False
+
+    def _should_collect_ultra_timings(self) -> bool:
+        from zeno.ultra.flags import enabled
+        if not enabled("timing_overlay"):
+            return False
+        if self._timing_overlay_visible:
+            return True
+        return os.environ.get("ZENO_ULTRA_TIMING_LOG", "").strip().lower() in {
+            "1", "true", "yes", "on"
+        }
 
     def _begin_chat_stream(self, thread_id: str) -> None:
         from zeno.ultra.flags import enabled
@@ -260,6 +271,24 @@ class ZenoDesktopApi(ProjectsApi):
         ).start()
         return {"ok": True, "started": True}
 
+    def set_ultra_timing_overlay(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        from zeno.ultra.flags import enabled
+        visible = bool(payload.get("visible")) if isinstance(payload, dict) else bool(payload)
+        self._timing_overlay_visible = visible and enabled("timing_overlay")
+        return {"ok": True, "visible": self._timing_overlay_visible}
+
+    def _emit_ultra_timing(self, metrics: dict[str, Any]) -> None:
+        window = self._window
+        if window is None:
+            return
+        event = json.dumps(metrics, ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+        try:
+            window.evaluate_js(
+                f'window.dispatchEvent(new CustomEvent("zeno:ultra-timing", {{ detail: {event} }}));'
+            )
+        except Exception:
+            logger.exception("Could not forward Ultra timing metrics to the UI.")
+
     def _emit_chat_stream(self, thread_id: str, event_type: str, text: str = "") -> None:
         window = self._window
         if window is None:
@@ -275,8 +304,14 @@ class ZenoDesktopApi(ProjectsApi):
         except Exception:
             logger.exception("Could not forward a coalesced chat update to the UI.")
 
-    def _make_chat_stream_callback(self, thread_id: str) -> Optional[Callable[[str], None]]:
+    def _make_chat_stream_callback(
+        self,
+        thread_id: str,
+        timing: Any = None,
+    ) -> Optional[Callable[[str], None]]:
         def emit(text: str) -> None:
+            if timing is not None:
+                timing.mark_first_token()
             self._begin_chat_stream(thread_id)
             self._emit_chat_stream(thread_id, "chunk", text)
 
@@ -348,12 +383,16 @@ class ZenoDesktopApi(ProjectsApi):
             from zeno.projects.ingestion import estimate_tokens
             from zeno.ultra.attachment_cache import extract_with_cache
 
+            timing_started = time.perf_counter() if self._should_collect_ultra_timings() else None
             content = extract_with_cache(
                 attachment,
                 24_000,
                 lambda: self._extract_chat_attachment_text(attachment, 24_000),
             )
-            return {"ok": True, "token_estimate": estimate_tokens(content)}
+            result = {"ok": True, "token_estimate": estimate_tokens(content)}
+            if timing_started is not None:
+                result["preparation_ms"] = (time.perf_counter() - timing_started) * 1000
+            return result
         except Exception as exc:
             logger.exception("Ultra attachment pre-reading failed for %s.", attachment.get("name"))
             return {"ok": False, "error": str(exc)}
@@ -371,7 +410,11 @@ class ZenoDesktopApi(ProjectsApi):
         try:
             from zeno.ultra.attachment_retrieval import prepare_folder
 
-            return prepare_folder(str(folder))
+            timing_started = time.perf_counter() if self._should_collect_ultra_timings() else None
+            result = prepare_folder(str(folder))
+            if timing_started is not None:
+                result["preparation_ms"] = (time.perf_counter() - timing_started) * 1000
+            return result
         except Exception as exc:
             logger.exception("Could not prepare Ultra folder attachment %s.", folder)
             return {"ok": False, "error": str(exc)}
@@ -1307,8 +1350,9 @@ class ZenoDesktopApi(ProjectsApi):
 
         from zeno.ultra.flags import enabled
         stream_thread_id = str(payload.get("threadId") or "")
+        timing = payload.get("_ultra_timing")
         stream_callback = (
-            self._make_chat_stream_callback(stream_thread_id)
+            self._make_chat_stream_callback(stream_thread_id, timing)
             if stream_thread_id and enabled("stream_coalescing")
             else None
         )
@@ -1321,6 +1365,8 @@ class ZenoDesktopApi(ProjectsApi):
         attachment_parts: list[str] = []
         image_parts: list[dict[str, Any]] = []
         attachments = payload.get("attachments") or []
+        if timing is not None:
+            timing.start_stage("attach_extract")
         if isinstance(attachments, list):
             if stream_thread_id and enabled("stream_coalescing") and attachments:
                 self._emit_chat_stream(stream_thread_id, "stage", "Reading files...")
@@ -1346,6 +1392,8 @@ class ZenoDesktopApi(ProjectsApi):
                     clipped = extracted[:remaining_chars]
                     attachment_parts.append(f"[Attached file: {name}]\n{clipped}")
                     remaining_chars -= len(clipped)
+        if timing is not None:
+            timing.end_stage("attach_extract")
 
         if attachment_parts:
             message = "\n\n".join(attachment_parts + ([message] if message else []))
@@ -1459,13 +1507,17 @@ class ZenoDesktopApi(ProjectsApi):
         project_dynamic_addendum = ""
         study_context_addendum = self._study_context_prompt(payload)
         project_id = str(payload.get("projectId") or "")
+        if timing is not None:
+            timing.start_stage("prompt_build")
         if project_id:
             try:
                 if stream_thread_id and enabled("stream_coalescing"):
                     self._emit_chat_stream(stream_thread_id, "stage", "Searching project sources...")
                 from zeno.projects.context import build_project_context
                 project_context = build_project_context(
-                    project_id, message, {"include_recent": not bool(raw_history)}
+                    project_id,
+                    message,
+                    {"include_recent": not bool(raw_history), "_ultra_timing": timing},
                 )
                 project_context_addendum = "\n\n" + str(project_context.get("system_prompt_addendum") or "")
                 if ultra_prompt_cache:
@@ -1561,6 +1613,10 @@ class ZenoDesktopApi(ProjectsApi):
                     + study_context_addendum
                 )
 
+        if timing is not None:
+            timing.set("tools_sent", len(routed_tools))
+            timing.end_stage("prompt_build")
+
         from zeno.tools.ide_tools import build_undo_snapshots, snapshot_project_text_files
 
         pre_snapshot = snapshot_project_text_files(workspace_dir)
@@ -1627,6 +1683,30 @@ class ZenoDesktopApi(ProjectsApi):
         return result
 
     def chat(self, payload: dict[str, Any]) -> dict[str, Any]:
+        from zeno.ultra.flags import enabled
+        from zeno.ultra.timing import TurnTiming, bind_turn_timing, create_turn_timing
+
+        timing_enabled = enabled("timing_overlay")
+        timing = (
+            create_turn_timing(
+                overlay=self._timing_overlay_visible and timing_enabled,
+                emit=self._emit_ultra_timing,
+            )
+            if timing_enabled
+            else TurnTiming()
+        )
+        request_payload = dict(payload)
+        if timing.active:
+            request_payload["_ultra_timing"] = timing
+        result: dict[str, Any] = {}
+        try:
+            with bind_turn_timing(timing):
+                result = self._chat_impl(request_payload)
+            return result
+        finally:
+            timing.finish(result)
+
+    def _chat_impl(self, payload: dict[str, Any]) -> dict[str, Any]:
         """
         Execute conversational AI turn using configured API keys and models.
         Supports text, attachments, images, and tools.
@@ -1639,11 +1719,12 @@ class ZenoDesktopApi(ProjectsApi):
         requested_model = (payload.get("model", "") or DEFAULT_MODEL).strip()
         custom_api_key = payload.get("customApiKey", "")
         mode = payload.get("mode", "chat")
+        timing = payload.get("_ultra_timing")
         from zeno.ultra.flags import enabled
         ultra_prompt_cache = enabled("prompt_cache") and mode != "title"
         stream_thread_id = str(payload.get("threadId") or "")
         stream_callback = (
-            self._make_chat_stream_callback(stream_thread_id)
+            self._make_chat_stream_callback(stream_thread_id, timing)
             if stream_thread_id and mode != "title" and enabled("stream_coalescing")
             else None
         )
@@ -1655,7 +1736,25 @@ class ZenoDesktopApi(ProjectsApi):
         project_static_prompt = ""
         project_dynamic_prompt = ""
         attachments = payload.get("attachments", [])
+        if timing is not None and isinstance(attachments, list):
+            preparation_ms = 0.0
+            for item in attachments:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    preparation_ms += max(
+                        0.0,
+                        float(item.get("preparationMs", item.get("preparation_ms", 0)) or 0),
+                    )
+                except (TypeError, ValueError):
+                    logger.warning("Ignoring invalid attachment preparation timing.")
+            timing.add_stage(
+                "attach_extract",
+                preparation_ms,
+            )
         if mode == "chat" and payload.get("threadId"):
+            if timing is not None:
+                timing.start_stage("attach_extract")
             try:
                 from zeno.ultra.attachment_retrieval import prepare_turn
 
@@ -1663,6 +1762,7 @@ class ZenoDesktopApi(ProjectsApi):
                     str(payload.get("threadId")),
                     str(message or ""),
                     attachments if isinstance(attachments, list) else [],
+                    timing=timing,
                 )
                 if ultra_attachments is not None:
                     payload = dict(payload)
@@ -1674,6 +1774,9 @@ class ZenoDesktopApi(ProjectsApi):
                         payload["message"] = message
             except Exception:
                 logger.exception("Ultra attachment preparation failed; using the original attachment path.")
+            finally:
+                if timing is not None:
+                    timing.end_stage("attach_extract")
         thinking_level = payload.get("thinkingLevel", "Auto")
         if thinking_level == "Auto":
             thinking_level = self.classify_thinking_tier(message, history, attachments)
@@ -1691,6 +1794,8 @@ class ZenoDesktopApi(ProjectsApi):
 
         attachment_parts: list[str] = []
         image_attachments: list[dict[str, Any]] = []
+        if timing is not None:
+            timing.start_stage("attach_extract")
         if isinstance(attachments, list):
             if attachments and stream_thread_id and enabled("stream_coalescing"):
                 self._emit_chat_stream(stream_thread_id, "stage", "Reading files...")
@@ -1714,18 +1819,24 @@ class ZenoDesktopApi(ProjectsApi):
                     remaining_chars -= len(extracted)
         if attachment_parts:
             message = "\n\n".join(attachment_parts + ([str(message)] if message else []))
+        if timing is not None:
+            timing.end_stage("attach_extract")
 
         fallback_message = str(message)
         project_id = str(payload.get("projectId") or "")
         project_legacy_prompt = ""
         study_context_addendum = self._study_context_prompt(payload)
+        if timing is not None:
+            timing.start_stage("prompt_build")
         if project_id and mode != "title":
             try:
                 if stream_thread_id and enabled("stream_coalescing"):
                     self._emit_chat_stream(stream_thread_id, "stage", "Searching project sources...")
                 from zeno.projects.context import build_project_context
                 context = build_project_context(
-                    project_id, str(message), {"include_recent": not bool(history)}
+                    project_id,
+                    str(message),
+                    {"include_recent": not bool(history), "_ultra_timing": timing},
                 )
                 if ultra_prompt_cache:
                     project_legacy_prompt = str(context.get("system_prompt_addendum") or "")
@@ -1754,6 +1865,8 @@ class ZenoDesktopApi(ProjectsApi):
                     message = f"{message}{study_context_addendum}"
         elif study_context_addendum and mode != "title":
             message = f"{message}{study_context_addendum}"
+        if timing is not None:
+            timing.end_stage("prompt_build")
 
         ultra_system_prompt = None
         if ultra_prompt_cache:
@@ -2149,6 +2262,8 @@ class ZenoDesktopApi(ProjectsApi):
             def generate_content(config: Any, fallback_config: Any = None):
                 nonlocal streamed_reply_text
                 def perform(active_config: Any):
+                    from zeno.ultra.timing import record_current
+                    record_current("model_round_trips")
                     stream_method = getattr(client.models, "generate_content_stream", None)
                     if not stream_callback or not callable(stream_method):
                         return client.models.generate_content(
@@ -2320,6 +2435,8 @@ class ZenoDesktopApi(ProjectsApi):
                 method="POST",
             )
 
+            from zeno.ultra.timing import record_current
+            record_current("model_round_trips")
             with urllib.request.urlopen(req, timeout=30) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 candidates = data.get("candidates", [])
@@ -2415,6 +2532,8 @@ class ZenoDesktopApi(ProjectsApi):
                         headers=headers,
                         method="POST",
                     )
+                    from zeno.ultra.timing import record_current
+                    record_current("model_round_trips")
                     with urllib.request.urlopen(stream_req, timeout=90) as stream_resp:
                         for raw_line in stream_resp:
                             line = raw_line.decode("utf-8", errors="replace").strip()
@@ -2484,6 +2603,8 @@ class ZenoDesktopApi(ProjectsApi):
                     headers=headers,
                     method="POST",
                 )
+                from zeno.ultra.timing import record_current
+                record_current("model_round_trips")
                 with urllib.request.urlopen(req, timeout=30) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
             if isinstance(data, dict):
@@ -2671,6 +2792,8 @@ class ZenoDesktopApi(ProjectsApi):
                         headers=headers,
                         method="POST",
                     )
+                    from zeno.ultra.timing import record_current
+                    record_current("model_round_trips")
                     with urllib.request.urlopen(stream_req, timeout=90) as stream_resp:
                         for raw_line in stream_resp:
                             line = raw_line.decode("utf-8", errors="replace").strip()
@@ -2737,6 +2860,8 @@ class ZenoDesktopApi(ProjectsApi):
                     headers=headers,
                     method="POST",
                 )
+                from zeno.ultra.timing import record_current
+                record_current("model_round_trips")
                 with urllib.request.urlopen(req, timeout=30) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
             if isinstance(data, dict):

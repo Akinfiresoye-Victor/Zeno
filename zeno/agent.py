@@ -443,6 +443,8 @@ class ZenoAgent:
                             stream_method = getattr(client.models, "generate_content_stream", None)
                         else:
                             stream_method = None
+                        from zeno.ultra.timing import record_current
+                        record_current("model_round_trips")
                         if not callable(stream_method):
                             response = client.models.generate_content(
                                 model=c_model,

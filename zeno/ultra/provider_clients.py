@@ -138,6 +138,8 @@ def post_json(
                     with _connections_lock:
                         _connections.pop(origin, None)
                     raise ProviderConnectError(str(exc)) from exc
+            from zeno.ultra.timing import record_current
+            record_current("model_round_trips")
             connection.request("POST", path, body=body, headers=headers)
             response = connection.getresponse()
             response_body = response.read()

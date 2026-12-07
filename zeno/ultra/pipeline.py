@@ -150,6 +150,11 @@ def clear_embedding_cache() -> None:
 
 def log_provider_cache_usage(provider: str, cached_tokens: int, prompt_tokens: int) -> None:
     hit = cached_tokens > 0
+    try:
+        from zeno.ultra.timing import record_current_cache
+        record_current_cache(hit)
+    except Exception:
+        logger.exception("Could not record provider cache status.")
     logger.info(
         "Prompt cache %s: provider=%s cached_tokens=%d prompt_tokens=%d",
         "hit" if hit else "miss",

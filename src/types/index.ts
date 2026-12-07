@@ -2,7 +2,7 @@
  * Unified Type Definitions for Zeno Desktop AI Assistant
  */
 
-export type NavigationTab = 'assistant' | 'ide' | 'files' | 'tools' | 'memory' | 'mascot' | 'mini' | 'settings';
+export type NavigationTab = 'assistant' | 'projects' | 'study' | 'ide' | 'files' | 'tools' | 'memory' | 'mascot' | 'mini' | 'settings';
 
 export interface IdeTreeNode {
   name: string;
@@ -55,6 +55,12 @@ export interface AttachedItem {
   size: string;
   base64?: string;
   content?: string;
+  status?: 'preparing' | 'ready' | 'error';
+  statusError?: string;
+  preparationNote?: string;
+  preparationMs?: number;
+  folder_session_id?: string;
+  folder_path?: string;
 }
 
 export interface AssistantMessage {
@@ -80,6 +86,8 @@ export interface AssistantThread {
   messages: AssistantMessage[];
   model?: string;
   total_tokens?: { input: number; output: number };
+  project_id?: string;
+  source?: 'assistant' | 'study';
 }
 
 export interface WorkspaceFile {

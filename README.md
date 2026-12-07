@@ -55,6 +55,10 @@
   - **Screen & Browser Tab Capture (`ScreenshotTargetModal.tsx`)**: Lists physical displays, application windows, and open browser tabs (detected by both window title and browser executable) for visual context in chat.
 - **Files (`src/pages/FilesPage.tsx`)**:
   - Browse and manage files in your active workspace with lazy-loaded previews (`FileViewerModal.tsx`) supporting code, Markdown, PDF, DOCX, spreadsheets, images, media, and archives.
+- **Study (`src/pages/StudyPage.tsx`)**:
+  - One- or two-pane reading workspace with a resizable, collapsible resource rail: it lists folder contents only after opening a folder, otherwise showing recent files. Study chat can use live web research, cite clickable sources, and accept image, PDF, DOCX, and text attachments, including captured screenshots. Enter Study Mode expands the workspace, hides app navigation and the study description, and silences desktop notifications.
+- **Projects (`src/pages/ProjectsPage.tsx`)**:
+  - Organize shared project sources and chat with their indexed context. Project databases and files are stored in the per-user application data directory so they survive app updates.
 - **Tools (`src/pages/ToolsPage.tsx`)**:
   - Inspect available local tools across system, dev, file, web, screen, clipboard, memory, and `zai-tools` (`zai_bridge.py`).
 - **Memory (`src/pages/MemoryPage.tsx`)**:
@@ -62,7 +66,7 @@
 - **Settings (`src/pages/SettingsPage.tsx`)**:
   - **API Providers**: Configure keys for Gemini, Anthropic Claude, OpenRouter, OpenAI, and Groq.
   - **Workspace Folder**: Set the active project directory where Thistle creates and edits files.
-  - **Four Themes**: Switch between **Dark**, **Light**, **Grey**, and **Abyss** (synced with the native Windows titlebar via `apply_windows_titlebar_theme`).
+  - **Six Themes**: Switch between **Dark**, **Light**, **Grey**, **Abyss**, **Forest**, and **Violet** (synced with the native Windows titlebar via `apply_windows_titlebar_theme`).
   - **Enable ZenoThistle Lite**: Performance mode (`src/ui/lite.ts`) that disables UI animations and transitions, skips the splash delay, reduces background telemetry polling from 15s to 60s, and runs `gc.collect()` in Python to lower RAM usage.
   - **Permissions**: Granular toggles (`zeno/permissions.py`) for file read/write, isolated Python execution, web search, process diagnostics, screen capture, clipboard, and app launching.
 
@@ -110,6 +114,20 @@
    python main.py
    ```
    *(On Windows, you can also use `run_zeno.bat` or `run_zeno_debug.bat`.)*
+
+### Install or update the packaged Windows app
+
+From the repository folder, run:
+
+```powershell
+python install.py
+```
+
+The installer first scans common user and system application folders, and checks the desktop shortcut. If it finds an existing app, it updates that folder and keeps its settings and local history. If no app is found, it opens the folder picker and asks about the shortcut and ThistleMini options. The new build is staged before the existing app is replaced. Close ZenoThistle and ThistleMini before running it. Use `--install-dir "D:\Apps\ZenoThistle"` to choose a specific location.
+
+### ThistleMini
+
+ThistleMini keeps only the current reply in its compact bar and clears it after two minutes. Errand history remains available in the main app under **ThistleMini → Errand History**. Recent direct chat context is held in memory for those same two minutes so brief follow-ups can refer to the prior result. Voice input can start when the bar is summoned; typing stops it, and replies are spoken only for spoken requests. These voice options can be changed in Mini settings. Natural-language alarms and reminders use the local reminder scheduler instead of agent tools. Use **Restart Mini** in the main app to gracefully reopen the tray app after updates.
 
 ---
 

@@ -62,10 +62,12 @@ class ErrandManager:
         text: str,
         source: str = "typed",
         context: Optional[dict[str, Any]] = None,
+        transient_context: Optional[str] = None,
     ) -> dict[str, Any]:
         settings = load_mini_settings()
+        stored_context = dict(context or {})
         if settings.get("paused"):
-            rec = create_errand_record(text, source, context or {})
+            rec = create_errand_record(text, source, stored_context)
             rec = update_errand_record(
                 rec["id"],
                 status="failed",
@@ -80,7 +82,7 @@ class ErrandManager:
         cap = int(settings.get("daily_token_cap", 250000) or 250000)
         stats = get_usage_stats()
         if cap > 0 and stats.get("today_tokens_used", 0) >= cap:
-            rec = create_errand_record(text, source, context or {})
+            rec = create_errand_record(text, source, stored_context)
             rec = update_errand_record(
                 rec["id"],
                 status="failed",
@@ -91,15 +93,18 @@ class ErrandManager:
             self._emit("errand_updated", rec)
             return rec
 
-        rec = create_errand_record(text, source, context or {})
+        rec = create_errand_record(text, source, stored_context)
         eid = rec["id"]
+        runtime_context = dict(stored_context)
+        if transient_context:
+            runtime_context["_recent_conversation"] = transient_context
         cancel_ev = threading.Event()
         with self._lock:
             self._cancel_events[eid] = cancel_ev
             self._active_ids.add(eid)
 
         self._emit("errand_created", rec)
-        self._pool.submit(self._run_worker, eid, text, context or {}, cancel_ev)
+        self._pool.submit(self._run_worker, eid, text, runtime_context, cancel_ev)
         return rec
 
     def _run_worker(

@@ -42,6 +42,16 @@ const PAGE_QUIPS: Record<NavigationTab, string[]> = {
     'Need a second pair of tiny pixel eyes on that?',
     'Standing by on chat duty. Bloom status: fluffy.',
   ],
+  projects: [
+    'A fresh project is a lovely little home for your work.',
+    'Keep the instructions close and the knowledge closer.',
+    'Project chats remember only what belongs to them.',
+  ],
+  study: [
+    'Ready to turn those pages into progress.',
+    'I can keep your book open while Thistle helps with questions.',
+    'Two panes, one very focused little thistle.',
+  ],
   ide: [
     'Thistle Editor is open! Let us write some clean code.',
     'Remember: Ctrl+S saves, and Test wakes up ZenoGladiolus!',
@@ -232,6 +242,8 @@ const THEME_QUIPS: Record<Theme, string[]> = {
   light: ['Whoa, bright! Let me adjust my tiny pixel eyes.'],
   grey: ['Grey theme! Smooth, balanced, and easy on the eyes.'],
   abyss: ['Abyss mode! Deep ocean vibes—I feel like a sea thistle.'],
+  forest: ['Forest theme! Fresh leaves and focused reading.'],
+  violet: ['Violet theme! A little twilight for your workspace.'],
 };
 
 class MascotContextStore {

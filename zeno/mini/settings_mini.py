@@ -128,6 +128,8 @@ DEFAULT_MINI_SETTINGS: dict[str, Any] = {
     "ollama_url": "http://localhost:11434",
     "daily_token_cap": 250000,
     "hide_on_blur": True,
+    "voice_input_enabled": True,
+    "voice_output_enabled": True,
     "start_with_windows": False,
     "paused": False,
     "focus_mode": False,
@@ -233,6 +235,8 @@ def load_mini_settings(force_reload: bool = False) -> dict[str, Any]:
             merged["autonomy"] = "assist"
         if merged.get("model_mode") not in ("fast", "smart", "local"):
             merged["model_mode"] = "fast"
+        merged["voice_input_enabled"] = bool(merged.get("voice_input_enabled", True))
+        merged["voice_output_enabled"] = bool(merged.get("voice_output_enabled", True))
         merged["mascot"] = _sanitize_mascot(merged.get("mascot"))
         _cached_settings = merged
         return copy.deepcopy(merged)
@@ -257,6 +261,8 @@ def save_mini_settings(patch: dict[str, Any]) -> dict[str, Any]:
             updated["autonomy"] = "assist"
         if updated.get("model_mode") not in ("fast", "smart", "local"):
             updated["model_mode"] = "fast"
+        updated["voice_input_enabled"] = bool(updated.get("voice_input_enabled", True))
+        updated["voice_output_enabled"] = bool(updated.get("voice_output_enabled", True))
         updated["mascot"] = _sanitize_mascot(updated.get("mascot"))
         atomic_write_json(MINI_SETTINGS_PATH, updated)
         _cached_settings = updated

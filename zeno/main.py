@@ -16,6 +16,9 @@ import sys
 import threading
 from urllib.parse import urlsplit
 
+os.environ.setdefault("PYTHONUTF8", "1")
+os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+
 # Ensure zeno and root package are on sys.path
 CURRENT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = CURRENT_DIR.parent
@@ -30,7 +33,7 @@ import logging
 from dotenv import load_dotenv
 
 from zeno.desktop_api import ZenoDesktopApi
-from zeno.settings import ENV_FILE_PATH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, load_env_cached
+from zeno.settings import ENV_FILE_PATH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, USER_DATA_DIR, load_env_cached
 
 load_env_cached()
 
@@ -41,6 +44,25 @@ warnings.filterwarnings("ignore", message=".*automatic function calling.*")
 warnings.filterwarnings("ignore", message=".*AFC.*")
 logging.getLogger("google.genai").setLevel(logging.ERROR)
 logging.getLogger("google.genai.models").setLevel(logging.ERROR)
+
+_app_logger = logging.getLogger("zeno")
+USER_DATA_DIR.mkdir(parents=True, exist_ok=True)
+_app_file_handler = logging.FileHandler(USER_DATA_DIR / "zeno.log", encoding="utf-8")
+_app_file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+_app_logger.addHandler(_app_file_handler)
+_app_logger.setLevel(logging.INFO)
+_app_logger.propagate = False
+
+
+def _log_thread_exception(args: threading.ExceptHookArgs) -> None:
+    _app_logger.error(
+        "Unhandled exception in worker thread %s",
+        args.thread.name if args.thread else "<unknown>",
+        exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+    )
+
+
+threading.excepthook = _log_thread_exception
 
 
 class QuietStaticFileHandler(http.server.SimpleHTTPRequestHandler):
@@ -109,8 +131,13 @@ class QuietStaticFileHandler(http.server.SimpleHTTPRequestHandler):
         return True
 
     def end_headers(self) -> None:
-        # Cache static compiled bundles (assets/*.js, *.css, *.woff2) for instant loads
-        if hasattr(self, "path") and (self.path.startswith("/assets/") or self.path.endswith((".js", ".css", ".woff2", ".ico", ".png"))):
+        request_path = urlsplit(self.path).path if hasattr(self, "path") else ""
+        if request_path == "/" or request_path.endswith(".html"):
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+            self.send_header("Pragma", "no-cache")
+            self.send_header("Expires", "0")
+        elif request_path.startswith("/assets/") or request_path.endswith((".js", ".css", ".woff2", ".ico", ".png")):
+            # Vite emits content-hashed bundle names, so these can be cached safely.
             self.send_header("Cache-Control", "public, max-age=604800, immutable")
         super().end_headers()
 
@@ -261,7 +288,8 @@ def main() -> None:
     # Initialize Python tools API bridge
     desktop_api = ZenoDesktopApi()
     start_local_server(assets_dir, port, desktop_api)
-    app_url = f"http://127.0.0.1:{port}/index.html"
+    build_version = (assets_dir / "index.html").stat().st_mtime_ns
+    app_url = f"http://127.0.0.1:{port}/index.html?v={build_version}"
 
     # Create native desktop window with text selection and copying enabled
     window = webview.create_window(
@@ -283,6 +311,10 @@ def main() -> None:
         window.events.shown += _on_shown
     except Exception:
         pass
+    try:
+        window.events.closing += desktop_api.flush_pending_persistence
+    except Exception:
+        _app_logger.exception("Could not register the pending persistence shutdown hook.")
 
     # Start native desktop event loop with custom Zeno app icon and persistent storage
     icon_path = locate_app_icon()

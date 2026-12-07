@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 from typing import Any, Callable, Optional
+from zeno.utils.proc import popen_text
 import urllib.error
 import urllib.request
 
@@ -186,12 +187,11 @@ class JobSupervisor:
         log_fp = open(log_file, "w", encoding="utf-8", errors="replace")
         try:
             # Start process with direct pipes and no popup console window
-            proc = subprocess.Popen(
+            proc = popen_text(
                 command_args,
                 cwd=str(cwd_path),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                text=True,
                 bufsize=1,
                 shell=False,
                 **get_windows_subprocess_kwargs(),

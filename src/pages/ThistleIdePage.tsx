@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import {
   FolderOpen,
   FileCode2,
@@ -150,6 +150,7 @@ export const ThistleIdePage: React.FC<ThistleIdePageProps> = ({
   const [terminalHeight, setTerminalHeight] = useState(240);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const pendingEditorSelectionRef = useRef<{ path: string; start: number; end: number } | null>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
   const highlightRef = useRef<HTMLPreElement>(null);
   const restoredTabsRef = useRef(false);
@@ -179,6 +180,17 @@ export const ThistleIdePage: React.FC<ThistleIdePageProps> = ({
   };
 
   const activeTab = openTabs.find((t) => t.path === activeTabPath) || null;
+  useLayoutEffect(() => {
+    const pending = pendingEditorSelectionRef.current;
+    if (!pending) return;
+    pendingEditorSelectionRef.current = null;
+    if (pending.path !== activeTabPath) return;
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    if (document.activeElement !== textarea) textarea.focus();
+    textarea.setSelectionRange(pending.start, pending.end);
+  }, [openTabs, activeTabPath]);
+
   const activeIsDirty = activeTab ? activeTab.content !== activeTab.savedContent : false;
   const activeIsRunnable = activeTab
     ? ['.py', '.js', '.mjs', '.cjs', '.ts', '.ps1', '.bat', '.cmd', '.sh'].includes(activeTab.ext.toLowerCase())
@@ -1249,6 +1261,11 @@ export const ThistleIdePage: React.FC<ThistleIdePageProps> = ({
                     wrap="off"
                     onChange={(e) => {
                       const val = e.target.value;
+                      pendingEditorSelectionRef.current = {
+                        path: activeTab.path,
+                        start: e.currentTarget.selectionStart,
+                        end: e.currentTarget.selectionEnd,
+                      };
                       setOpenTabs((prev) =>
                         prev.map((t) => (t.path === activeTab.path ? { ...t, content: val } : t)),
                       );

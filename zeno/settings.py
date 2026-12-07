@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import sys
 import threading
 from dotenv import load_dotenv
 
@@ -19,6 +20,12 @@ STATUSBAR_HEIGHT = 24
 
 # Base paths
 BASE_DIR = Path(__file__).resolve().parent
+if os.name == "nt":
+    USER_DATA_DIR = Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming"))) / "ZenoThistle"
+elif sys.platform == "darwin":
+    USER_DATA_DIR = Path.home() / "Library" / "Application Support" / "ZenoThistle"
+else:
+    USER_DATA_DIR = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / "ZenoThistle"
 SCREENSHOTS_DIR = BASE_DIR / "screenshots"
 ACTIONS_LOG_PATH = BASE_DIR / "actions.log"
 PERMISSIONS_PATH = BASE_DIR / "permissions.json"

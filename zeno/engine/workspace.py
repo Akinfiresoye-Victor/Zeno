@@ -23,6 +23,7 @@ from typing import Any, Optional
 
 from zeno.engine.jobs import get_windows_subprocess_kwargs
 from zeno.settings import DEFAULT_WORKSPACE_DIR, HOME_DIR
+from zeno.utils.proc import run_text
 
 logger = logging.getLogger("zeno.workspace")
 
@@ -214,11 +215,10 @@ class ProjectWorkspace:
         try:
             logger.info("Initializing .venv in %s...", self.project_dir)
             cmd = [sys.executable, "-m", "venv", str(venv_dir)]
-            res = subprocess.run(
+            res = run_text(
                 cmd,
                 cwd=str(self.project_dir),
                 capture_output=True,
-                text=True,
                 timeout=60,
                 **get_windows_subprocess_kwargs(),
             )

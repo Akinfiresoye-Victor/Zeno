@@ -310,6 +310,24 @@
   color: var(--bg);
 }
 
+.set-perf-segmented {
+  display: flex;
+  width: 100%;
+  flex-wrap: nowrap;
+}
+
+.set-perf-segmented button {
+  display: inline-flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding-right: 8px;
+  padding-left: 8px;
+  white-space: nowrap;
+}
+
 .set-safety-note {
   margin-top: 16px;
   padding-top: 14px;
@@ -367,4 +385,8 @@
 
 .set-segmented {
   flex-wrap: wrap;
+}
+
+.set-perf-segmented {
+  flex-wrap: nowrap;
 }

@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any, Callable, Optional
 import urllib.error
 import urllib.request
@@ -93,6 +94,8 @@ class ZenoAgent:
         self.human_review_callback = human_review_callback
 
         self._stop_event = threading.Event()
+        self._active_client: Any | None = None
+        self._active_client_lock = threading.Lock()
         self.active_model = DEFAULT_MODEL
         self.thinking_level = DEFAULT_THINKING_LEVEL
         self.auto_switch_enabled = True
@@ -105,6 +108,13 @@ class ZenoAgent:
 
     def stop(self) -> None:
         self._stop_event.set()
+        with self._active_client_lock:
+            client = self._active_client
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                logging.warning("Failed to close active model client while stopping agent.", exc_info=True)
 
     def is_stopped(self) -> bool:
         return self._stop_event.is_set()
@@ -218,11 +228,16 @@ class ZenoAgent:
         extra_user_parts: Optional[list[dict[str, Any]]] = None,
         mentality: str = "Medium",
         allow_tool_discovery: bool = False,
+        initial_dynamic_tools: Optional[dict[str, Callable[..., Any]]] = None,
+        suppress_global_memory: bool = False,
+        stream_callback: Optional[Callable[[str], None]] = None,
+        stream_reset_callback: Optional[Callable[[], None]] = None,
+        tool_pack_router: Optional[Any] = None,
     ) -> tuple[str, int, int]:
         self.tools_used = []
         self.touched_files = []
         self.last_verification = None
-        self._dynamic_tools: dict[str, Callable[..., Any]] = {}
+        self._dynamic_tools = dict(initial_dynamic_tools or {})
         verification_retried = False
         try:
             from google import genai
@@ -234,10 +249,20 @@ class ZenoAgent:
                 )
             return self._run_gemini_rest_loop(model_name, api_key, messages_history, original_user_prompt)
 
-        if hasattr(types, "HttpOptions"):
-            client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=90_000))
+        def create_client():
+            if hasattr(types, "HttpOptions"):
+                return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=90_000))
+            return genai.Client(api_key=api_key)
+        from zeno.ultra.flags import enabled
+        if enabled("provider_reuse"):
+            try:
+                from zeno.ultra.provider_clients import cached_provider_client
+                client = cached_provider_client("gemini-agent", api_key, create_client)
+            except Exception:
+                logging.exception("Could not reuse the Gemini agent client; creating a fresh client.")
+                client = create_client()
         else:
-            client = genai.Client(api_key=api_key)
+            client = create_client()
         step_limit = max_steps if max_steps is not None else MAX_STEPS
         output_limit = max_output_tokens or MAX_OUTPUT_TOKENS
         limit_reached = False
@@ -328,6 +353,20 @@ class ZenoAgent:
             if tool_catalog is not None
             else AGENTIC_TOOLS if is_agentic_mode else ALL_TOOLS
         )
+        if tool_pack_router is not None:
+            def _unlock_pack_tools(new_funcs: list[Callable[..., Any]]) -> None:
+                existing_names = {func.__name__ for func in active_tools}
+                for func in new_funcs:
+                    self._dynamic_tools[func.__name__] = func
+                    if func.__name__ not in existing_names:
+                        active_tools.append(func)
+                        existing_names.add(func.__name__)
+
+            request_tools_fn = tool_pack_router.request_tools
+            tool_pack_router.set_on_unlock(_unlock_pack_tools)
+            self._dynamic_tools["request_tools"] = request_tools_fn
+            if all(func.__name__ != "request_tools" for func in active_tools):
+                active_tools.insert(0, request_tools_fn)
         if allow_tool_discovery:
             from zeno.tools.router import make_discover_tools_fn
 
@@ -355,7 +394,7 @@ class ZenoAgent:
                 except Exception:
                     pass
 
-            memory_block = format_memory_for_prompt()
+            memory_block = "" if suppress_global_memory else format_memory_for_prompt()
             sys_inst = f"{SYSTEM_PROMPT}{memory_block}"
             if limit_reached:
                 sys_inst += (
@@ -394,11 +433,90 @@ class ZenoAgent:
                 c_model = gemini_candidates[candidate_index]
                 candidate_index += 1
                 try:
-                    response = client.models.generate_content(
-                        model=c_model,
-                        contents=contents,
-                        config=config,
-                    )
+                    with self._active_client_lock:
+                        if self.is_stopped():
+                            raise AgentTaskCancelled()
+                        self._active_client = client
+                    try:
+                        from zeno.ultra.flags import enabled
+                        if stream_callback and enabled("stream_coalescing"):
+                            stream_method = getattr(client.models, "generate_content_stream", None)
+                        else:
+                            stream_method = None
+                        from zeno.ultra.timing import record_current
+                        record_current("model_round_trips")
+                        if not callable(stream_method):
+                            response = client.models.generate_content(
+                                model=c_model,
+                                contents=contents,
+                                config=config,
+                            )
+                        else:
+                            from zeno.ultra.pipeline import TokenCoalescer
+                            coalescer = TokenCoalescer(stream_callback)
+                            streamed_text: list[str] = []
+                            streamed_function_calls = []
+                            last_stream_response = None
+                            try:
+                                for chunk in stream_method(
+                                    model=c_model,
+                                    contents=contents,
+                                    config=config,
+                                ):
+                                    if self.is_stopped():
+                                        raise AgentTaskCancelled()
+                                    last_stream_response = chunk
+                                    chunk_parts = []
+                                    if getattr(chunk, "candidates", None):
+                                        candidate = chunk.candidates[0]
+                                        content = getattr(candidate, "content", None)
+                                        for part in getattr(content, "parts", []) or []:
+                                            text_part = getattr(part, "text", None)
+                                            if text_part and not getattr(part, "thought", False):
+                                                chunk_parts.append(str(text_part))
+                                            function_call = getattr(part, "function_call", None)
+                                            if function_call is not None:
+                                                streamed_function_calls.append(function_call)
+                                    chunk_text = "".join(chunk_parts)
+                                    if chunk_text:
+                                        streamed_text.append(chunk_text)
+                                        coalescer.push(chunk_text)
+                                coalescer.close()
+                                if last_stream_response is None:
+                                    raise RuntimeError("The provider returned an empty stream.")
+                                text = "".join(streamed_text)
+                                last_candidate = (
+                                    last_stream_response.candidates[0]
+                                    if getattr(last_stream_response, "candidates", None)
+                                    else None
+                                )
+                                response_parts = []
+                                if text:
+                                    response_parts.append(types.Part.from_text(text=text))
+                                response_parts.extend(streamed_function_calls)
+                                content = (
+                                    types.Content(role="model", parts=response_parts)
+                                    if response_parts else None
+                                )
+                                candidate_proxy = SimpleNamespace(
+                                    content=content,
+                                    grounding_metadata=getattr(last_candidate, "grounding_metadata", None),
+                                )
+                                response = SimpleNamespace(
+                                    text=text,
+                                    candidates=[candidate_proxy] if content is not None else [],
+                                    function_calls=streamed_function_calls or None,
+                                    usage_metadata=getattr(last_stream_response, "usage_metadata", None),
+                                )
+                            except Exception:
+                                coalescer.close()
+                                if streamed_text and stream_reset_callback:
+                                    stream_reset_callback()
+                                raise
+                    finally:
+                        with self._active_client_lock:
+                            if self._active_client is client:
+                                self._active_client = None
                     model_name = c_model
                     break
                 except Exception as sdk_err:
@@ -427,6 +545,9 @@ class ZenoAgent:
                             raise AgentTaskCancelled()
                         continue
                     raise sdk_err
+
+            if self.is_stopped():
+                raise AgentTaskCancelled()
 
             if response is None:
                 if last_sdk_exc:
@@ -506,6 +627,23 @@ class ZenoAgent:
             ):
                 contents.append(response.candidates[0].content)
 
+            parallel_results: dict[int, tuple[Any, str]] = {}
+            try:
+                from zeno.ultra.flags import enabled
+                from zeno.ultra.tool_packs import ULTRA_PARALLEL_READ_TOOLS
+                eligible_count = max(0, step_limit - step_count)
+                batch = function_calls[:eligible_count]
+                if (
+                    enabled("parallel_tools")
+                    and len(batch) > 1
+                    and all(getattr(call, "name", "") in ULTRA_PARALLEL_READ_TOOLS for call in batch)
+                ):
+                    parallel_results = self._execute_parallel_read_tools(
+                        batch,
+                    )
+            except Exception:
+                logging.exception("Ultra parallel tool execution failed; using serial execution.")
+
             for idx, call in enumerate(function_calls):
                 if step_count >= step_limit:
                     limit_reached = True
@@ -553,9 +691,12 @@ class ZenoAgent:
                 if self.on_progress_update:
                     self.on_progress_update(f"Executing {tool_name}", next_action)
 
-                tool_result, summary = self._execute_single_tool(
-                    tool_name, tool_args, original_user_prompt
-                )
+                if idx in parallel_results:
+                    tool_result, summary = parallel_results[idx]
+                else:
+                    tool_result, summary = self._execute_single_tool(
+                        tool_name, tool_args, original_user_prompt
+                    )
 
                 response_part = types.Part.from_function_response(
                     name=tool_name,
@@ -587,6 +728,76 @@ class ZenoAgent:
 
             if step_count >= step_limit:
                 limit_reached = True
+
+    def _execute_parallel_read_tools(
+        self,
+        calls: list[Any],
+    ) -> dict[int, tuple[Any, str]]:
+        from zeno.ultra.pipeline import run_ordered_parallel
+
+        prepared: list[tuple[int, str, dict[str, Any], Callable[..., Any]]] = []
+        results: dict[int, tuple[Any, str]] = {}
+        for index, call in enumerate(calls):
+            tool_name = str(getattr(call, "name", "") or "")
+            tool_args = getattr(call, "args", {}) or {}
+            try:
+                tool_args = dict(tool_args)
+            except Exception:
+                tool_args = {}
+            func = getattr(self, "_dynamic_tools", {}).get(tool_name) or TOOL_REGISTRY.get(tool_name)
+            if not func:
+                raise RuntimeError(f"Read-only tool {tool_name!r} is not registered.")
+            category = TOOL_CATEGORIES.get(tool_name, "system_read")
+            has_perm, perm_msg = request_permission_if_needed(
+                category,
+                self.permission_dialog_callback,
+            )
+            if not has_perm:
+                results[index] = (perm_msg, "permission denied")
+                continue
+            try:
+                from zeno.safety.observer import audit_action_with_observer
+                verdict, veto_reason = audit_action_with_observer(
+                    tool_name=tool_name,
+                    tool_args=tool_args,
+                )
+                if verdict == "BLOCK":
+                    results[index] = (
+                        f"Blocked by Zeno Orchid: {veto_reason}",
+                        f"Orchid Veto: {veto_reason}",
+                    )
+                    continue
+            except Exception as exc:
+                logging.warning("Orchid audit exception for %s: %s", tool_name, exc)
+            prepared.append((index, tool_name, tool_args, func))
+
+        def execute(item: tuple[int, str, dict[str, Any], Callable[..., Any]]) -> tuple[Any, str]:
+            _, tool_name, tool_args, func = item
+            try:
+                result = func(**tool_args)
+                return result, self._summarize_result(tool_name, result)
+            except Exception as exc:
+                logging.exception("Parallel read-only tool %s failed.", tool_name)
+                return f"Error executing {tool_name}: {exc}", f"failed: {exc}"
+
+        executed = run_ordered_parallel(execute, prepared, max_workers=3)
+        for item, result in zip(prepared, executed):
+            index, tool_name, tool_args, _ = item
+            results[index] = result
+
+        for index, call in enumerate(calls):
+            tool_name = str(getattr(call, "name", "") or "")
+            tool_args = getattr(call, "args", {}) or {}
+            try:
+                tool_args = dict(tool_args)
+            except Exception:
+                tool_args = {}
+            result, summary = results[index]
+            self.tools_used.append(tool_name)
+            log_tool_action(tool_name, tool_args, summary)
+            if self.on_tool_used:
+                self.on_tool_used(t("tool_used_prefix", tool_name=tool_name, summary=summary))
+        return results
 
     def _execute_single_tool(
         self,

@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 from zeno.engine.jobs import get_windows_subprocess_kwargs
+from zeno.utils.proc import run_text
 from zeno.settings import (
     MAX_PYTHON_OUTPUT_CHARS,
     PYTHON_EXEC_TIMEOUT_SECONDS,
@@ -55,11 +56,10 @@ def run_python(code: str) -> dict:
 
         exec_cwd = str(active_dir) if active_dir else None
 
-        proc = subprocess.run(
+        proc = run_text(
             [py_exe, temp_file],
             cwd=exec_cwd,
             capture_output=True,
-            text=True,
             timeout=PYTHON_EXEC_TIMEOUT_SECONDS,
             shell=False,
             **get_windows_subprocess_kwargs(),

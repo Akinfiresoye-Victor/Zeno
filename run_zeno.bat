@@ -1,6 +1,8 @@
 @echo off
 title Zeno Desktop AI Assistant
 cd /d "%~dp0"
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
 
 :: Check if virtual environment python exists
 if exist "%~dp0.venv\Scripts\pythonw.exe" (

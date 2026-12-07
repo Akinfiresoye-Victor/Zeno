@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Save, Check } from 'lucide-react';
 
 interface CodeEditorViewerProps {
@@ -21,11 +21,21 @@ export const CodeEditorViewer: React.FC<CodeEditorViewerProps> = ({
   const [saveError, setSaveError] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
+  const pendingSelectionRef = useRef<{ start: number; end: number } | null>(null);
 
   useEffect(() => {
     setText(initialText);
     setSavedText(initialText);
   }, [initialText]);
+
+  useLayoutEffect(() => {
+    const selection = pendingSelectionRef.current;
+    const textarea = textareaRef.current;
+    if (!selection || !textarea) return;
+    pendingSelectionRef.current = null;
+    if (document.activeElement !== textarea) textarea.focus();
+    textarea.setSelectionRange(selection.start, selection.end);
+  }, [text]);
 
   const isDirty = text !== savedText;
   const lineCount = Math.max(1, text.split('\n').length);
@@ -103,7 +113,13 @@ export const CodeEditorViewer: React.FC<CodeEditorViewerProps> = ({
           value={text}
           readOnly={readOnly}
           spellCheck={false}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            pendingSelectionRef.current = {
+              start: e.currentTarget.selectionStart,
+              end: e.currentTarget.selectionEnd,
+            };
+            setText(e.currentTarget.value);
+          }}
           onKeyDown={handleKeyDown}
           onScroll={(e) => {
             if (gutterRef.current) {

@@ -44,6 +44,7 @@ from zeno.safety.worktree import (
 )
 from zeno.engine.jobs import JobSupervisor, get_windows_subprocess_kwargs
 from zeno.settings import BASE_DIR, DEFAULT_WORKSPACE_DIR
+from zeno.utils.proc import run_text
 
 OUTPUT_MAX_CHARS = 8000
 
@@ -564,12 +565,11 @@ def sandbox_run(python_code: str, timeout_seconds: int = 30) -> dict[str, Any]:
     try:
         script_path.write_text(python_code, encoding="utf-8")
         start_time = time.time()
-        res = subprocess.run(
+        res = run_text(
             [sys.executable, str(script_path)],
             cwd=temp_dir,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
             shell=False,
             timeout=timeout_seconds,
             **get_windows_subprocess_kwargs(),
@@ -640,12 +640,11 @@ def pip_install(project_path: str, package_name: str, venv_name: str = ".venv") 
         }
 
     # Execute inside venv with no console popup window
-    res = subprocess.run(
+    res = run_text(
         [str(venv_pip), "install", package_name],
         cwd=str(res_path),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
         shell=False,
         timeout=120,
         **get_windows_subprocess_kwargs(),

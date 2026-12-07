@@ -6,6 +6,7 @@
 
 import {
   AssistantThread,
+  AttachedItem,
   WorkspaceFile,
   SystemTelemetry,
   ApiKeySlot,
@@ -14,6 +15,8 @@ import {
   MemorySearchResult,
   ToolCatalogItem,
 } from '../types';
+
+export { projectsApi } from './projectsApi';
 
 declare global {
   interface Window {
@@ -52,11 +55,77 @@ function assertSaved(result: any, operation: string): void {
   }
 }
 
+const preconnectedModels = new Set<string>();
+let timingOverlayEnabled = false;
+
 export const api = {
+  attachments: {
+    async prepare(attachment: AttachedItem): Promise<{
+      ok: boolean;
+      token_estimate?: number;
+      skipped?: boolean;
+      error?: string;
+      preparation_ms?: number;
+    } | null> {
+      const started = timingOverlayEnabled ? performance.now() : 0;
+      const bridged = await callBridge('prepare_attachment', { attachment });
+      if (bridged === null) return null;
+      if (bridged.ok === false) throw new Error(bridged.error || 'Could not prepare attachment.');
+      return timingOverlayEnabled
+        ? { ...bridged, preparation_ms: performance.now() - started }
+        : bridged;
+    },
+
+    async prepareFolder(path: string): Promise<{
+      ok: boolean;
+      session_id?: string;
+      root?: string;
+      files?: { relative_path: string; size: number; mtime: number }[];
+      skipped?: string[];
+      cap_message?: string;
+      file_count?: number;
+      total_bytes?: number;
+      error?: string;
+      preparation_ms?: number;
+    }> {
+      const started = timingOverlayEnabled ? performance.now() : 0;
+      const bridged = await callBridge('prepare_attachment_folder', { path });
+      if (bridged === null) throw new Error('Folder attachments are available only in the desktop app.');
+      if (bridged.ok === false) throw new Error(bridged.error || 'Could not prepare the selected folder.');
+      return timingOverlayEnabled
+        ? { ...bridged, preparation_ms: performance.now() - started }
+        : bridged;
+    },
+  },
+
+  study: {
+    async setImmersiveMode(enabled: boolean): Promise<void> {
+      const bridged = await callBridge('set_study_mode', { enabled });
+      if (bridged !== null) assertSaved(bridged, 'Changing Study Mode');
+    },
+  },
+
   // --------------------------------------------------------------------------
   // Assistant Chat & Inspection (Rule A)
   // --------------------------------------------------------------------------
   assistant: {
+    async setTimingOverlayVisible(visible: boolean): Promise<void> {
+      timingOverlayEnabled = visible;
+      await callBridge('set_ultra_timing_overlay', { visible });
+    },
+
+    async preconnectProvider(model: string): Promise<void> {
+      const key = model.trim().toLowerCase();
+      if (!key || preconnectedModels.has(key)) return;
+      preconnectedModels.add(key);
+      try {
+        await callBridge('preconnect_provider', { model });
+      } catch (error) {
+        preconnectedModels.delete(key);
+        throw error;
+      }
+    },
+
     async getThreads(): Promise<AssistantThread[]> {
       const bridged = await callBridge('get_assistant_threads');
       if (bridged && Array.isArray(bridged)) return bridged;
@@ -69,8 +138,11 @@ export const api = {
 
     },
 
-    async createThread(title: string = 'New Conversation'): Promise<AssistantThread> {
-      const bridged = await callBridge('create_assistant_thread', { title });
+    async createThread(
+      title: string = 'New Conversation',
+      source: AssistantThread['source'] = 'assistant',
+    ): Promise<AssistantThread> {
+      const bridged = await callBridge('create_assistant_thread', { title, source });
       if (bridged && bridged.id) return bridged;
 
       const newThread: AssistantThread = {
@@ -79,6 +151,7 @@ export const api = {
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
         messages: [],
+        source,
       };
       // Persist via Express backend
       const existing = await api.assistant.getThreads();
@@ -90,6 +163,40 @@ export const api = {
       });
       await responseJson(response, 'Creating conversation');
       return newThread;
+    },
+
+    async updateThread(threadId: string, thread: AssistantThread): Promise<AssistantThread> {
+      const bridged = await callBridge('update_assistant_thread', { thread_id: threadId, thread });
+      if (bridged !== null) {
+        assertSaved(bridged, 'Updating conversation');
+        if (!bridged.thread || typeof bridged.thread !== 'object') {
+          throw new Error('Updating conversation returned no saved conversation.');
+        }
+        return bridged.thread as AssistantThread;
+      }
+
+      const existing = await api.assistant.getThreads();
+      const index = existing.findIndex((item) => item.id === threadId);
+      if (index < 0) throw new Error('Conversation not found.');
+      const updatedThread = { ...existing[index], ...thread, id: threadId };
+      const updated = existing.map((item, itemIndex) => itemIndex === index ? updatedThread : item);
+      await api.assistant.saveThreads(updated);
+      return updatedThread;
+    },
+
+    async compactConversation(payload: {
+      messages: { role: string; content: string }[];
+      model: string;
+      customApiKey?: string;
+    }): Promise<{ summary?: string; error?: string; warning?: string }> {
+      const bridged = await callBridge('compact_conversation', payload);
+      if (bridged === null) {
+        throw new Error('Conversation compaction is unavailable outside the desktop app.');
+      }
+      if (bridged.error && !bridged.summary) {
+        throw new Error(bridged.error);
+      }
+      return bridged;
     },
 
     async deleteThread(threadId: string): Promise<boolean> {
@@ -132,11 +239,13 @@ export const api = {
       model: string;
       thinkingLevel?: string;
       customApiKey?: string;
-      attachments?: any[];
+      attachments?: AttachedItem[];
       mode?: 'chat' | 'agentic' | 'title';
       toolsEnabled?: boolean;
       pinnedTools?: string[];
       threadId?: string;
+      projectId?: string;
+      studyContext?: { name: string; path: string; content: string };
       signal?: AbortSignal;
     }): Promise<{
       reply: string;
@@ -171,6 +280,8 @@ export const api = {
           toolsEnabled: payload.toolsEnabled,
           pinnedTools: payload.pinnedTools,
           threadId: payload.threadId,
+          projectId: payload.projectId,
+          studyContext: payload.studyContext,
           attachments: payload.attachments,
         }),
       });

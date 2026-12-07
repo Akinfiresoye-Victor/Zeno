@@ -18,6 +18,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from typing import Any, Optional
 
 from zeno.mini.api import MiniApi
@@ -58,13 +59,19 @@ class SingleInstanceLock:
         self._port = 0
         self._stop = threading.Event()
         self._on_summon: Optional[Any] = None
+        self._on_shutdown: Optional[Any] = None
 
-    def acquire(self, on_summon: Optional[Any] = None) -> bool:
+    def acquire(
+        self,
+        on_summon: Optional[Any] = None,
+        on_shutdown: Optional[Any] = None,
+    ) -> bool:
         """
         Try to acquire the single-instance lock.
         Returns True if we are the primary instance, False if another is already running.
         """
         self._on_summon = on_summon
+        self._on_shutdown = on_shutdown
         if sys.platform == "win32":
             kernel32 = ctypes.windll.kernel32
             handle = kernel32.CreateMutexW(None, True, MUTEX_NAME)
@@ -106,6 +113,9 @@ class SingleInstanceLock:
                         conn.sendall(b"OK\n")
                         if self._on_summon:
                             threading.Thread(target=self._on_summon, daemon=True).start()
+                    elif data == f"{self._token}:QUIT" and self._on_shutdown:
+                        conn.sendall(b"OK\n")
+                        threading.Thread(target=self._on_shutdown, daemon=True).start()
                     else:
                         conn.sendall(b"DENY\n")
                 except Exception:
@@ -138,12 +148,28 @@ class SingleInstanceLock:
             token = str(data.get("token", ""))
             if not port or not token:
                 return False
-            with socket.create_connection(("127.0.0.1", port), timeout=1.5) as s:
-                s.sendall(f"{token}:SHOW\n".encode("utf-8"))
-                resp = s.recv(64).decode("utf-8", errors="ignore").strip()
-                return resp == "OK"
+            return self._send_command(port, token, "SHOW")
         except Exception:
             return False
+
+    def stop_running_instance(self) -> bool:
+        """Ask the current instance to shut down gracefully."""
+        if not self._lock_path.exists():
+            return False
+        try:
+            data = json.loads(self._lock_path.read_text(encoding="utf-8"))
+            port = int(data.get("port", 0))
+            token = str(data.get("token", ""))
+            return bool(port and token and self._send_command(port, token, "QUIT"))
+        except Exception:
+            return False
+
+    @staticmethod
+    def _send_command(port: int, token: str, command: str) -> bool:
+        with socket.create_connection(("127.0.0.1", port), timeout=1.5) as s:
+            s.sendall(f"{token}:{command}\n".encode("utf-8"))
+            s.settimeout(1.5)
+            return s.recv(64).decode("utf-8", errors="ignore").strip() == "OK"
 
     def release(self) -> None:
         self._stop.set()
@@ -189,11 +215,17 @@ class ThistleMiniApp:
         self.api = MiniApi(self)
         self.window: CommandBarWindow
         self.buddy: DesktopBuddyWindow
+        self._recent_chat: Optional[tuple[str, str, float]] = None
+        self._recent_chat_lock = threading.Lock()
+        self._shutdown_lock = threading.Lock()
+        self._shutdown_event = threading.Event()
+        self._ready_event = threading.Event()
+        self._shutdown_started = False
         self.tray = MiniTray(
             on_open_bar=self.summon_bar,
             on_toggle_pause=self.toggle_pause,
             on_set_autonomy=self.set_autonomy,
-            on_open_main_app=self.launch_main_app,
+            on_open_main_app=self._open_main_app_from_tray,
             on_open_logs=self.open_logs_folder,
             on_open_settings=lambda: self.summon_bar(open_settings=True),
             on_quit=self.quit,
@@ -219,8 +251,35 @@ class ThistleMiniApp:
         return rec
 
     def _on_errand_event(self, event_type: str, payload: dict[str, Any]) -> None:
+        if (
+            event_type == "errand_updated"
+            and payload.get("status") == "done"
+            and payload.get("source") in {"typed", "voice", "selection"}
+        ):
+            request = str(payload.get("text", "")).strip()
+            result = str(payload.get("result", "")).strip()
+            if request and result:
+                with self._recent_chat_lock:
+                    self._recent_chat = (request[:1200], result[:3000], time.monotonic())
         self.emit_all(event_type, payload)
         self.sync_tray_status(latest_event=event_type, latest_payload=payload)
+
+    def recent_conversation_context(self) -> Optional[str]:
+        """Return the last completed user exchange while its short-lived context is valid."""
+        with self._recent_chat_lock:
+            recent = self._recent_chat
+            if not recent:
+                return None
+            request, result, completed_at = recent
+            if time.monotonic() - completed_at > 120:
+                self._recent_chat = None
+                return None
+        return f"Previous request: {request}\nPrevious result: {result}"
+
+    def _request_shutdown(self) -> None:
+        self._shutdown_event.set()
+        if self._ready_event.is_set():
+            self.quit()
 
     def emit_all(self, event_type: str, payload: dict[str, Any]) -> None:
         if hasattr(self, "window"):
@@ -318,6 +377,9 @@ class ThistleMiniApp:
             logger.warning("Failed to open ZenoThistle: %s", exc)
         return False
 
+    def _open_main_app_from_tray(self) -> None:
+        self.launch_main_app()
+
     def open_logs_folder(self) -> None:
         try:
             if sys.platform == "win32":
@@ -333,7 +395,7 @@ class ThistleMiniApp:
         setup_mini_logging()
         load_env_cached()
 
-        if not self.lock.acquire(on_summon=self.summon_bar):
+        if not self.lock.acquire(on_summon=self.summon_bar, on_shutdown=self._request_shutdown):
             self.lock.notify_running_instance()
             logger.info("Another ThistleMini instance is running; summoned it and exiting.")
             return 0
@@ -383,14 +445,27 @@ class ThistleMiniApp:
 
         self.routines.start()
 
+        if self._shutdown_event.is_set():
+            self.quit()
+            return 0
+
         import webview
 
         # Pre-create hidden Command Bar window before webview.start()
         self.window.create_hidden()
         if settings.get("mascot", {}).get("buddy_enabled"):
             self.buddy.create()
+        if self._shutdown_event.is_set():
+            self.quit()
+            return 0
+        self._ready_event.set()
+        if self._shutdown_event.is_set():
+            self.quit()
+            return 0
 
         def _on_webview_ready() -> None:
+            if self._shutdown_event.is_set():
+                return
             if not self._start_minimized:
                 self.summon_bar()
             if settings.get("mascot", {}).get("buddy_enabled"):
@@ -410,6 +485,11 @@ class ThistleMiniApp:
         return 0
 
     def quit(self) -> None:
+        with self._shutdown_lock:
+            if self._shutdown_started:
+                return
+            self._shutdown_started = True
+            self._shutdown_event.set()
         logger.info("Shutting down ThistleMini...")
         try:
             self.hotkeys.stop()

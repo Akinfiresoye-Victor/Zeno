@@ -33,6 +33,7 @@ class TestPersistence(unittest.TestCase):
         with (
             patch.object(memory, "MEMORY_FILE_PATH", memory_path),
             patch.object(memory.os, "getenv", return_value=""),
+            patch.object(memory, "update_or_append_fact"),
             patch.object(memory, "save_memory", return_value=False),
         ):
             result = memory.synthesize_memory_with_ai("Remember this preference.", auto_save=True)
@@ -60,10 +61,23 @@ class TestPersistence(unittest.TestCase):
             patch("zeno.engine.storage.CHATS_METADATA_PATH", legacy_path),
         ):
             storage = StorageManager()
-            thread = storage.create_assistant_thread("Saved conversation")
+            thread = storage.create_assistant_thread("Saved conversation", source="study")
+            updated_thread = storage.update_assistant_thread(thread.id, {
+                "title": "Saved study conversation",
+                "messages": [{
+                    "id": "message-1",
+                    "role": "user",
+                    "content": "Keep this conversation.",
+                    "timestamp": "2026-01-01T00:00:00Z",
+                }],
+            })
             run = storage.enqueue_agent_run("Build an app", "App", str(self.root / "app"))
 
-            self.assertEqual(storage._load_assistant_threads()[0].id, thread.id)
+            saved_thread = storage._load_assistant_threads()[0]
+            self.assertEqual(saved_thread.id, thread.id)
+            self.assertEqual(saved_thread.source, "study")
+            self.assertEqual(saved_thread.title, "Saved study conversation")
+            self.assertIsNotNone(updated_thread)
             self.assertEqual(storage._load_agent_runs()[0].id, run.id)
             self.assertFalse(list(self.root.glob("*.tmp")))
 

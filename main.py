@@ -9,6 +9,9 @@ import sys
 import warnings
 from pathlib import Path
 
+os.environ.setdefault("PYTHONUTF8", "1")
+os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+
 # Set AppUserModelID on Windows immediately before any windows are created
 if sys.platform == "win32":
     try:
@@ -33,7 +36,7 @@ if __name__ == "__main__":
     # If invoked with system Python, run with virtualenv Python synchronously and wait
     if sys.prefix == sys.base_prefix and venv_python.is_file():
         try:
-            code = subprocess.call([str(venv_python), str(Path(__file__).resolve()), *sys.argv[1:]])
+            code = subprocess.call([str(venv_python), "-X", "utf8", str(Path(__file__).resolve()), *sys.argv[1:]])
             sys.exit(code)
         except KeyboardInterrupt:
             sys.exit(0)

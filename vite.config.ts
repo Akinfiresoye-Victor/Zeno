@@ -15,6 +15,7 @@ export default defineConfig(() => {
     build: {
       outDir: 'dist',
       emptyOutDir: false,
+      chunkSizeWarningLimit: 1600,
       rollupOptions: {
         input: {
           main: path.resolve(__dirname, 'index.html'),

@@ -24,7 +24,9 @@ import {
   FolderOpen,
   PanelLeftClose,
   PanelLeftOpen,
+  Lock,
 } from 'lucide-react';
+import { useStudyTools } from '../context/StudyToolsContext';
 import { AssistantThread, AssistantMessage, AttachedItem, ThinkingLevel, ScreenTarget, ToolCatalogItem } from '../types';
 import { api } from '../services/api';
 import { projectsApi } from '../services/projectsApi';
@@ -82,6 +84,7 @@ interface AssistantPageProps {
   onConsumedPendingTool?: () => void;
   projectId?: string | null;
   onExitProject?: () => void;
+  compact?: boolean;
 }
 
 const PASTE_LINE_THRESHOLD = 50;
@@ -141,12 +144,14 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
   onConsumedPendingTool,
   projectId,
   onExitProject,
+  compact = false,
 }) => {
   const currentThread = threads.find((t) => t.id === activeThreadId) || null;
   const visibleThreads = threads.filter((thread) =>
     projectId ? thread.project_id === projectId : !thread.project_id
   );
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
+    if (compact) return false;
     try {
       const saved = localStorage.getItem('zeno_chat_sidebar_open');
       return saved === null ? true : saved === 'true';
@@ -166,9 +171,11 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
 
   const toggleSidebar = (open: boolean) => {
     setSidebarOpen(open);
-    try {
-      localStorage.setItem('zeno_chat_sidebar_open', String(open));
-    } catch {}
+    if (!compact) {
+      try {
+        localStorage.setItem('zeno_chat_sidebar_open', String(open));
+      } catch {}
+    }
   };
 
   useEffect(() => {
@@ -293,6 +300,7 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
+  const { focusSession } = useStudyTools();
   const abortControllerRef = useRef<AbortController | null>(null);
   const stopRequestedRef = useRef(false);
 
@@ -1103,7 +1111,7 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
   const isEmpty = !currentThread || (currentThread.messages || []).length === 0;
 
   return (
-    <div className="flex min-h-0 flex-1 overflow-hidden bg-black">
+    <div className="flex min-h-0 flex-1 overflow-hidden bg-transparent">
       {/* ------------------------------------------------ History */}
       {sidebarOpen && (
         <aside
@@ -1422,19 +1430,27 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
                           </span>
                         )}
 
-                        {msg.verified !== undefined && (
+                        {msg.verified !== undefined ? (
                           <span
-                            title={msg.verificationSummary || 'Verification result'}
-                            className="flex items-center gap-1.5 text-white/60"
+                            title={msg.verificationSummary || 'Orchid safety & Gladiolus verification result'}
+                            className="flex items-center gap-1.5 text-white/65"
                           >
                             <span
                               className={`size-1.5 rounded-full ${
                                 msg.verified ? 'bg-acid-400' : 'bg-solar-400'
                               }`}
                             />
-                            <span>{msg.verified ? 'Verified' : 'Needs a check'}</span>
+                            <span>{msg.verified ? 'Gladiolus verified' : 'Needs a check'}</span>
                           </span>
-                        )}
+                        ) : msg.toolsUsed && msg.toolsUsed.length > 0 ? (
+                          <span
+                            title="Tool calls audited by Orchid Safety Kernel"
+                            className="flex items-center gap-1.5 text-white/55"
+                          >
+                            <ShieldCheck size={11} className="text-acid-400" />
+                            <span>Orchid audited</span>
+                          </span>
+                        ) : null}
                       </div>
                     )}
                   </article>
@@ -1613,6 +1629,7 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
               <textarea
                 ref={textareaRef}
                 value={inputText}
+                disabled={focusSession.active}
                 onChange={(e) => {
                   const val = e.target.value;
                   setInputText(val);
@@ -1650,7 +1667,11 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
                     handleSend();
                   }
                 }}
-                placeholder="Message Thistle (type * to attach a tool)"
+                placeholder={
+                  focusSession.active
+                    ? 'Focus Mode is on — AI is unavailable until you submit'
+                    : 'Message Thistle (type * to attach a tool)'
+                }
                 title="Enter to send, Shift+Enter for a new line"
                 rows={1}
                 aria-label="Message"
@@ -1725,12 +1746,20 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
                 </button>
 
                 <span
-                  className="flex items-center gap-1.5 text-[13px] text-white/40"
-                  title="Orchid safety guard and Gladiolus verification are active"
+                  className="flex items-center gap-1.5 text-[13px] text-white/55"
+                  title="Orchid safety kernel audits tool calls and Gladiolus verifies code & outputs"
                 >
-                  <ShieldCheck size={13} strokeWidth={1.75} />
-                  <span>Safety checks on</span>
+                  <ShieldCheck size={13} strokeWidth={1.75} className="text-acid-400" />
+                  <span>Orchid · Gladiolus</span>
                 </span>
+              {activeModel.startsWith('ollama:') ? (
+                <span
+                  className="inline-flex items-center gap-1.5 rounded-control bg-white/[0.04] px-2.5 py-1 text-[12px] text-white/60"
+                  title="Thinking mode is disabled for local Ollama models to maximize streaming speed"
+                >
+                  Local Fast Mode
+                </span>
+              ) : (
               <div className="flex items-center gap-2">
                 <span className="text-[13px] text-white/40">Thinking</span>
                 <div className="flex rounded-control bg-white/[0.04] p-0.5" role="group" aria-label="Thinking level">
@@ -1760,6 +1789,7 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
                   })}
                 </div>
               </div>
+              )}
               {isSending ? (
                 <button
                   onClick={handleStop}
@@ -1772,7 +1802,7 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
               ) : (
                 <button
                   onClick={handleSend}
-                  disabled={!canSend}
+                  disabled={!canSend || focusSession.active}
                   aria-label="Send message"
                   className="ml-auto flex size-9 shrink-0 items-center justify-center rounded-control bg-white text-black transition-colors hover:bg-white/90 disabled:bg-white/10 disabled:text-white/30"
                 >

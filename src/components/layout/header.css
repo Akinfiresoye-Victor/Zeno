@@ -9,5 +9,9 @@
 .hdr-model:hover { background: var(--surface-2); }
 .hdr-model:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .hdr-model option { background: Canvas; color: CanvasText; }
+.hdr-split-btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; background: transparent; color: var(--text-2); border: 1px solid var(--line-strong); border-radius: 6px; font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; transition: background 120ms ease, color 120ms ease; }
+.hdr-split-btn:hover { background: var(--surface-2); color: var(--text); }
+.hdr-split-btn[aria-pressed='true'] { background: var(--text); color: var(--bg); border-color: var(--text); }
+.hdr-split-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 
 @media (max-width: 1023px) { .hdr-stats { display: none; } }

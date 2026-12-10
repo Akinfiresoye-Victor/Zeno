@@ -1,8 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { Dices, RotateCcw, Sparkles } from 'lucide-react';
+import { Bookmark, Check, Dices, Eye, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
 import { useMascot } from '../components/mascot/MascotProvider';
 import { ThistleSprite } from '../components/mascot/ThistleSprite';
-import { OUTFIT_PRESETS } from '../mascot/storage';
+import {
+  clearOutfitSlot,
+  loadSavedOutfitSlots,
+  OUTFIT_PRESETS,
+  SavedOutfitSlot,
+  saveOutfitSlot,
+} from '../mascot/storage';
 import {
   ActivityLevel,
   ChatterLevel,
@@ -46,6 +52,35 @@ export const MascotPage: React.FC = () => {
   const [previewDir, setPreviewDir] = useState<1 | -1>(1);
   const [activeCategory, setActiveCategory] = useState<WardrobeCategory>('body');
   const [activeAccForColor, setActiveAccForColor] = useState<string | null>(null);
+  const [savedSlots, setSavedSlots] = useState<(SavedOutfitSlot | null)[]>(() => loadSavedOutfitSlots());
+  const [previewingSlot, setPreviewingSlot] = useState<number | null>(null);
+  const [slotNames, setSlotNames] = useState<string[]>(() =>
+    loadSavedOutfitSlots().map((s, idx) => s?.name || `Outfit ${idx + 1}`),
+  );
+
+  const previewedOutfit =
+    previewingSlot !== null && savedSlots[previewingSlot]
+      ? savedSlots[previewingSlot]!.outfit
+      : config.outfit;
+
+  const handleSaveSlot = (idx: number) => {
+    const next = saveOutfitSlot(idx, slotNames[idx] || `Outfit ${idx + 1}`, config.outfit);
+    setSavedSlots(next);
+    if (previewingSlot === idx) setPreviewingSlot(null);
+  };
+
+  const handleWearSlot = (idx: number) => {
+    const slot = savedSlots[idx];
+    if (!slot) return;
+    updateOutfit(slot.outfit);
+    setPreviewingSlot(null);
+  };
+
+  const handleClearSlot = (idx: number) => {
+    const next = clearOutfitSlot(idx);
+    setSavedSlots(next);
+    if (previewingSlot === idx) setPreviewingSlot(null);
+  };
 
   const categoryItems = useMemo(
     () => WARDROBE_ITEMS.filter((i) => i.category === activeCategory),
@@ -168,7 +203,7 @@ export const MascotPage: React.FC = () => {
   return (
     <div
       className="flex flex-1 flex-col overflow-y-auto px-6 py-6"
-      style={{ background: 'var(--bg)', color: 'var(--text)' }}
+      style={{ background: 'transparent', color: 'var(--text)' }}
     >
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
         {/* 1. Enable switch + Nickname + Quick Actions */}
@@ -282,13 +317,43 @@ export const MascotPage: React.FC = () => {
             >
               <ThistleSprite
                 state={previewState}
-                outfit={config.outfit}
+                outfit={previewedOutfit}
                 pixelSize={6}
                 dir={previewDir}
                 animated
                 ariaLabel={`Live preview of ${config.nickname || 'Bud'} in ${previewState} state`}
               />
             </div>
+
+            {previewingSlot !== null && savedSlots[previewingSlot] && (
+              <div
+                className="flex w-full items-center justify-between gap-2 rounded-control border px-3 py-2 text-[12px]"
+                style={{ borderColor: 'var(--accent, #84cc16)', background: 'var(--bg)' }}
+              >
+                <span className="truncate font-medium">
+                  Previewing: {savedSlots[previewingSlot]!.name}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleWearSlot(previewingSlot)}
+                    className="rounded-control px-2.5 py-1 text-[11px] font-semibold"
+                    style={{ background: 'var(--text)', color: 'var(--bg)' }}
+                  >
+                    <Check size={11} style={{ marginRight: 4, display: 'inline' }} />
+                    Wear
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewingSlot(null)}
+                    className="rounded-control border px-2 py-1 text-[11px]"
+                    style={{ borderColor: 'var(--line-strong)', color: 'var(--text-2)' }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="w-full">
               <div className="mb-2 text-[11px] font-medium uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>
@@ -554,6 +619,135 @@ export const MascotPage: React.FC = () => {
             )}
           </section>
         </div>
+
+        {/* 3.5 Saved Outfit Slots (3 Slots with Preview Before Wearing) */}
+        <section
+          data-mascot-floor="true"
+          className="flex flex-col gap-3 rounded-sheet border p-4"
+          style={{ background: 'var(--surface-1)', borderColor: 'var(--line)' }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[14px] font-semibold">
+              <Bookmark size={15} />
+              <span>Saved Outfits (3 Slots)</span>
+            </div>
+            <span className="text-[11px]" style={{ color: 'var(--text-3)' }}>
+              Preview an outfit before wearing it
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            {[0, 1, 2].map((idx) => {
+              const slot = savedSlots[idx];
+              const isPreviewing = previewingSlot === idx;
+              return (
+                <div
+                  key={idx}
+                  className="flex flex-col gap-2.5 rounded-control border p-3"
+                  style={{
+                    background: 'var(--bg)',
+                    borderColor: isPreviewing ? 'var(--accent, #84cc16)' : 'var(--line)',
+                  }}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div
+                      className="flex h-12 w-12 shrink-0 items-center justify-center rounded-control border"
+                      style={{ background: 'var(--surface-1)', borderColor: 'var(--line)' }}
+                    >
+                      {slot ? (
+                        <ThistleSprite
+                          state="idle"
+                          outfit={slot.outfit}
+                          pixelSize={1.5}
+                          animated={false}
+                          ariaLabel={slot.name}
+                        />
+                      ) : (
+                        <span className="text-[11px]" style={{ color: 'var(--text-3)' }}>Empty</span>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-3)' }}>
+                        Slot {idx + 1}
+                      </div>
+                      <input
+                        type="text"
+                        value={slotNames[idx] ?? `Outfit ${idx + 1}`}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSlotNames((prev) => prev.map((n, i) => (i === idx ? val : n)));
+                        }}
+                        aria-label={`Name for outfit slot ${idx + 1}`}
+                        className="mt-0.5 w-full rounded border bg-transparent px-1.5 py-0.5 text-[12px] font-medium outline-none"
+                        style={{ borderColor: 'var(--line)', color: 'var(--text)' }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {slot ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewingSlot(isPreviewing ? null : idx)}
+                          className="rounded-control border px-2 py-1 text-[11px] font-medium"
+                          style={{
+                            borderColor: isPreviewing ? 'var(--accent, #84cc16)' : 'var(--line-strong)',
+                            color: isPreviewing ? 'var(--text)' : 'var(--text-2)',
+                          }}
+                        >
+                          <Eye size={11} style={{ marginRight: 4, display: 'inline' }} />
+                          {isPreviewing ? 'Stop Preview' : 'Preview'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleWearSlot(idx)}
+                          className="rounded-control px-2.5 py-1 text-[11px] font-semibold"
+                          style={{ background: 'var(--text)', color: 'var(--bg)' }}
+                        >
+                          <Check size={11} style={{ marginRight: 4, display: 'inline' }} />
+                          Wear
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSaveSlot(idx)}
+                          className="rounded-control border px-2 py-1 text-[11px]"
+                          style={{ borderColor: 'var(--line-strong)', color: 'var(--text-2)' }}
+                          title="Overwrite this slot with your current outfit"
+                        >
+                          Overwrite
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleClearSlot(idx)}
+                          className="rounded-control border px-1.5 py-1 text-[11px]"
+                          style={{ borderColor: 'var(--line-strong)', color: 'var(--text-3)' }}
+                          title="Clear slot"
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleSaveSlot(idx)}
+                        className="w-full rounded-control border px-2.5 py-1.5 text-[11px] font-medium"
+                        style={{
+                          background: 'var(--surface-2)',
+                          borderColor: 'var(--line-strong)',
+                          color: 'var(--text)',
+                        }}
+                      >
+                        <Bookmark size={11} style={{ marginRight: 5, display: 'inline' }} />
+                        Save Current Outfit
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
 
         {/* 4. Presets Row */}
         <section

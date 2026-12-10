@@ -99,8 +99,12 @@ from zeno.settings import (
     DEFAULT_MODEL,
     ENV_FILE_PATH,
     HOME_DIR,
+    MAX_FILE_READ_CHARS,
+    MAX_OUTPUT_TOKENS,
+    MAX_STEPS,
     ORCHID_SYSTEM_PROMPT,
     PERMISSIONS_PATH,
+    PYTHON_EXEC_TIMEOUT_SECONDS,
     SCREENSHOTS_DIR,
     SESSIONS_DIR,
 )
@@ -246,7 +250,10 @@ class ZenoDesktopApi(ProjectsApi):
         if not enabled("provider_reuse"):
             return {"ok": True, "skipped": True}
         model = str(payload.get("model") or "").lower() if isinstance(payload, dict) else ""
-        if "claude" in model:
+        if model.startswith("ollama:") or os.getenv("ZENO_CONNECTION_MODE", "api").lower() == "ollama":
+            from zeno.ollama_service import get_ollama_host
+            endpoint = get_ollama_host()
+        elif "claude" in model:
             endpoint = "https://api.anthropic.com"
         elif "openrouter" in model:
             endpoint = "https://openrouter.ai"
@@ -876,6 +883,17 @@ class ZenoDesktopApi(ProjectsApi):
             "autoSwitch": os.getenv("ZENO_AUTO_SWITCH", "true").lower() == "true",
             "thinkingLevel": os.getenv("ZENO_THINKING_LEVEL", "Medium"),
             "defaultModel": os.getenv("ZENO_DEFAULT_MODEL", DEFAULT_MODEL),
+            "maxOutputTokens": int(os.getenv("ZENO_MAX_OUTPUT_TOKENS", str(MAX_OUTPUT_TOKENS)) or MAX_OUTPUT_TOKENS),
+            "maxSteps": int(os.getenv("ZENO_MAX_STEPS", str(MAX_STEPS)) or MAX_STEPS),
+            "pythonTimeout": int(os.getenv("ZENO_PYTHON_TIMEOUT", str(PYTHON_EXEC_TIMEOUT_SECONDS)) or PYTHON_EXEC_TIMEOUT_SECONDS),
+            "maxFileReadChars": int(os.getenv("ZENO_MAX_FILE_READ_CHARS", str(MAX_FILE_READ_CHARS)) or MAX_FILE_READ_CHARS),
+            "useV2Orchestrator": os.getenv("USE_V2_ORCHESTRATOR", "true").lower() in ("true", "1", "yes"),
+            "orchidStrictMode": os.getenv("ZENO_ORCHID_STRICT", "true").lower() in ("true", "1", "yes"),
+            "gladiolusAutoVerify": os.getenv("ZENO_GLADIOLUS_AUTO_VERIFY", "true").lower() in ("true", "1", "yes"),
+            "connectionMode": "ollama" if os.getenv("ZENO_CONNECTION_MODE", "api").strip().lower() == "ollama" else "api",
+            "ollamaHost": os.getenv("ZENO_OLLAMA_HOST", "http://127.0.0.1:11434"),
+            "ollamaAutoOptimize": os.getenv("ZENO_OLLAMA_AUTO_OPTIMIZE", "true").lower() in ("true", "1", "yes"),
+            "ollamaActiveModel": os.getenv("ZENO_OLLAMA_MODEL", ""),
             "keys": {
                 "Gemini": os.getenv("GEMINI_API_KEY", ""),
                 "Anthropic Claude": os.getenv("ANTHROPIC_API_KEY", ""),
@@ -963,6 +981,29 @@ class ZenoDesktopApi(ProjectsApi):
                 existing_env["ZENO_THINKING_LEVEL"] = str(settings["thinkingLevel"])
             if "activeModel" in settings and settings["activeModel"]:
                 existing_env["ZENO_DEFAULT_MODEL"] = str(settings["activeModel"])
+            if "maxOutputTokens" in settings:
+                existing_env["ZENO_MAX_OUTPUT_TOKENS"] = str(max(256, min(65536, int(settings["maxOutputTokens"]))))
+            if "maxSteps" in settings:
+                existing_env["ZENO_MAX_STEPS"] = str(max(1, min(100, int(settings["maxSteps"]))))
+            if "pythonTimeout" in settings:
+                existing_env["ZENO_PYTHON_TIMEOUT"] = str(max(5, min(300, int(settings["pythonTimeout"]))))
+            if "maxFileReadChars" in settings:
+                existing_env["ZENO_MAX_FILE_READ_CHARS"] = str(max(2000, min(200000, int(settings["maxFileReadChars"]))))
+            if "useV2Orchestrator" in settings:
+                existing_env["USE_V2_ORCHESTRATOR"] = "true" if settings["useV2Orchestrator"] else "false"
+            if "orchidStrictMode" in settings:
+                existing_env["ZENO_ORCHID_STRICT"] = "true" if settings["orchidStrictMode"] else "false"
+            if "gladiolusAutoVerify" in settings:
+                existing_env["ZENO_GLADIOLUS_AUTO_VERIFY"] = "true" if settings["gladiolusAutoVerify"] else "false"
+            if "connectionMode" in settings:
+                mode_val = "ollama" if str(settings["connectionMode"]).strip().lower() == "ollama" else "api"
+                existing_env["ZENO_CONNECTION_MODE"] = mode_val
+            if "ollamaHost" in settings and settings["ollamaHost"] is not None:
+                existing_env["ZENO_OLLAMA_HOST"] = str(settings["ollamaHost"]).strip() or "http://127.0.0.1:11434"
+            if "ollamaAutoOptimize" in settings:
+                existing_env["ZENO_OLLAMA_AUTO_OPTIMIZE"] = "true" if settings["ollamaAutoOptimize"] else "false"
+            if "ollamaActiveModel" in settings and settings["ollamaActiveModel"] is not None:
+                existing_env["ZENO_OLLAMA_MODEL"] = str(settings["ollamaActiveModel"]).strip()
 
             for k, v in existing_env.items():
                 env_lines.append(f"{k}={v}")
@@ -982,6 +1023,241 @@ class ZenoDesktopApi(ProjectsApi):
     def synthesize_memory(self, payload: Any = None, model: str = DEFAULT_MODEL) -> dict[str, Any]:
         """Synthesize and merge raw memory notes into structured markdown using AI (bridge alias)."""
         return self.import_memory_ai(payload, model)
+
+    # -------------------------------------------------------------------------
+    # Ollama Local AI Connection, Hardware Scan & Optimization
+    # -------------------------------------------------------------------------
+    def _emit_ollama_event(self, fn_name: str, data: dict[str, Any]) -> None:
+        if self._window is None:
+            return
+        try:
+            payload_json = json.dumps(data, ensure_ascii=False)
+            self._window.evaluate_js(
+                f"if (window.{fn_name}) window.{fn_name}({payload_json});"
+            )
+        except Exception:
+            pass
+
+    def ollama_connect_and_scan(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """
+        Full Ollama connection & hardware calibration pipeline:
+        1. Check Ollama CLI & daemon status
+        2. Scan CPU, RAM, GPU/VRAM, Disk, Battery
+        3. Retrieve installed models & evaluate hardware compatibility
+        4. Compute optimization profile (and apply recommended app performance mode)
+        """
+        from zeno.ollama_service import (
+            check_ollama_service,
+            compute_ollama_optimization_profile,
+            get_scored_catalog,
+            get_setup_guide,
+            list_installed_models,
+            scan_system_specs,
+        )
+
+        host = None
+        selected_model = ""
+        auto_optimize = True
+        if isinstance(payload, dict):
+            host = str(payload.get("host") or "").strip() or None
+            selected_model = str(payload.get("model") or "").strip()
+            if "autoOptimize" in payload:
+                auto_optimize = bool(payload["autoOptimize"])
+
+        self._emit_ollama_event(" __onOllamaProgress".strip(), {
+            "percent": 15,
+            "stage": "Checking Ollama installation & local service...",
+        })
+        status = check_ollama_service(host=host)
+
+        self._emit_ollama_event("__onOllamaProgress", {
+            "percent": 45,
+            "stage": "Scanning laptop hardware (CPU, RAM, GPU/VRAM, Disk)...",
+        })
+        specs = scan_system_specs()
+        self._cached_ollama_specs = specs
+
+        models: list[dict[str, Any]] = []
+        if status.get("running"):
+            self._emit_ollama_event("__onOllamaProgress", {
+                "percent": 75,
+                "stage": "Retrieving installed models & analyzing memory fit...",
+            })
+            listed = list_installed_models(host=host, specs=specs)
+            if listed.get("ok"):
+                models = listed.get("models") or []
+
+        self._emit_ollama_event("__onOllamaProgress", {
+            "percent": 92,
+            "stage": "Calibrating Ollama & ZenoThistle optimization profile...",
+        })
+
+        clean_selected = selected_model[7:] if selected_model.startswith("ollama:") else selected_model
+        matched_model = next((m for m in models if m["name"] == clean_selected), None)
+        if matched_model is None and models:
+            # Prefer the first optimal model, otherwise first available
+            matched_model = next(
+                (m for m in models if m.get("compatibility", {}).get("status") == "optimal"),
+                models[0],
+            )
+
+        optimization = compute_ollama_optimization_profile(
+            specs=specs,
+            model_info=matched_model,
+            auto_optimize=auto_optimize,
+        )
+        self._cached_ollama_optimization = optimization
+        setup_guide = get_setup_guide(specs=specs)
+        catalog = get_scored_catalog(specs=specs)
+
+        self._emit_ollama_event("__onOllamaProgress", {
+            "percent": 100,
+            "stage": "Connected & calibrated." if status.get("running") else "Scan complete.",
+        })
+
+        return {
+            "ok": True,
+            "status": status,
+            "specs": specs,
+            "models": models,
+            "activeModel": f"ollama:{matched_model['name']}" if matched_model else "",
+            "optimization": optimization,
+            "setupGuide": setup_guide,
+            "catalog": catalog,
+        }
+
+    def ollama_start_service(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Start `ollama serve` in the background and wait for it to respond."""
+        from zeno.ollama_service import start_ollama_service
+        host = str(payload.get("host") or "").strip() or None if isinstance(payload, dict) else None
+        return start_ollama_service(host=host)
+
+    def ollama_get_optimization(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Recompute optimization profile & compatibility for a specific Ollama model."""
+        from zeno.ollama_service import (
+            compute_ollama_optimization_profile,
+            get_ollama_host,
+            list_installed_models,
+            scan_system_specs,
+        )
+        from zeno.ollama_orchestrator import unload_ollama_model, warmup_ollama_model
+        from zeno.perf_mode import get_mode
+
+        host = None
+        model_name = ""
+        auto_optimize = True
+        if isinstance(payload, dict):
+            host = str(payload.get("host") or "").strip() or None
+            model_name = str(payload.get("model") or "").strip()
+            if "autoOptimize" in payload:
+                auto_optimize = bool(payload["autoOptimize"])
+
+        clean_name = model_name[7:] if model_name.startswith("ollama:") else model_name
+        specs = getattr(self, "_cached_ollama_specs", None) or scan_system_specs()
+        listed = list_installed_models(host=host, specs=specs)
+        models = listed.get("models") or []
+        matched = next((m for m in models if m["name"] == clean_name), None)
+        optimization = compute_ollama_optimization_profile(
+            specs=specs,
+            model_info=matched,
+            auto_optimize=auto_optimize,
+            perf_mode_override=get_mode(),
+        )
+        self._cached_ollama_optimization = optimization
+
+        # Unload previous Ollama model on switch and warm up the newly selected model
+        prev_model = getattr(self, "_active_ollama_model", "")
+        self._active_ollama_model = clean_name
+        orch = optimization.get("orchestration") or {}
+        effective_host = host or get_ollama_host()
+        if clean_name and prev_model and prev_model != clean_name and orch.get("unload_on_switch", True):
+            threading.Thread(
+                target=unload_ollama_model,
+                args=(prev_model, effective_host),
+                daemon=True,
+            ).start()
+        if clean_name and orch.get("warmup_on_select") and prev_model != clean_name:
+            num_ctx = int((optimization.get("ollama_options") or {}).get("num_ctx") or 4096)
+            keep_alive = str(optimization.get("keep_alive") or "3m")
+            threading.Thread(
+                target=warmup_ollama_model,
+                args=(clean_name, effective_host, num_ctx, keep_alive),
+                daemon=True,
+            ).start()
+
+        return {
+            "ok": True,
+            "model": matched,
+            "optimization": optimization,
+            "specs": specs,
+        }
+
+    def ollama_apply_optimization(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Apply the computed performance mode to the running ZenoThistle instance."""
+        from zeno.perf_mode import set_mode
+        mode = str(payload.get("mode") or "high").strip().lower() if isinstance(payload, dict) else "high"
+        applied = set_mode(mode)
+        self._cached_ollama_optimization = None
+        return {"ok": True, "mode": applied}
+
+    def ollama_pull_model(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Pull an Ollama model and emit live progress events to the UI."""
+        from zeno.ollama_service import pull_model
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "Invalid payload."}
+        model_name = str(payload.get("model") or "").strip()
+        host = str(payload.get("host") or "").strip() or None
+        clean_name = model_name[7:] if model_name.startswith("ollama:") else model_name
+
+        def _on_progress(evt: dict[str, Any]) -> None:
+            self._emit_ollama_event("__onOllamaPullProgress", evt)
+
+        return pull_model(clean_name, host=host, progress_callback=_on_progress)
+
+    def ollama_check_install_readiness(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Verify with local Ollama & system specs whether a model can be installed."""
+        from zeno.ollama_service import check_model_install_readiness
+        if not isinstance(payload, dict):
+            return {"ok": False, "can_install": False, "error": "Invalid payload."}
+        model_name = str(payload.get("model") or "").strip()
+        host = str(payload.get("host") or "").strip() or None
+        specs = getattr(self, "_cached_ollama_specs", None)
+        return check_model_install_readiness(model_name, host=host, specs=specs)
+
+    def ollama_start_model_install(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Start a non-blocking background model download job."""
+        from zeno.ollama_service import start_model_install_job
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "Invalid payload."}
+        model_name = str(payload.get("model") or "").strip()
+        host = str(payload.get("host") or "").strip() or None
+        return start_model_install_job(model_name, host=host)
+
+    def ollama_start_app_install(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Start a non-blocking background Ollama installer job with interactive prompt support."""
+        from zeno.ollama_service import start_app_install_job
+        return start_app_install_job()
+
+    def ollama_get_install_status(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Poll status, progress, logs, and any pending Yes/No prompt for an install job."""
+        from zeno.ollama_service import get_install_job_status
+        job_id = str(payload.get("jobId") or "").strip() if isinstance(payload, dict) else ""
+        return get_install_job_status(job_id)
+
+    def ollama_respond_install_prompt(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Send a Yes/No response from ZenoThistle to an interactive install job."""
+        from zeno.ollama_service import respond_install_job_prompt
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "Invalid payload."}
+        job_id = str(payload.get("jobId") or "").strip()
+        answer = str(payload.get("answer") or "").strip()
+        return respond_install_job_prompt(job_id, answer)
+
+    def ollama_cancel_install(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
+        """Cancel an active Ollama model/app install job."""
+        from zeno.ollama_service import cancel_install_job
+        job_id = str(payload.get("jobId") or "").strip() if isinstance(payload, dict) else ""
+        return cancel_install_job(job_id)
 
     # -------------------------------------------------------------------------
     # Chat Sessions Persistence
@@ -1698,7 +1974,34 @@ class ZenoDesktopApi(ProjectsApi):
             result["verificationSummary"] = agent.last_verification.get("summary", "")
         return result
 
+    def _is_focus_mode_active(self) -> bool:
+        try:
+            store_path = Path(os.environ.get("ZENO_STUDY_TOOLS_FILE") or (Path(__file__).resolve().parent / "study_tools.json"))
+            if not store_path.exists():
+                return False
+            data = json.loads(store_path.read_text(encoding="utf-8"))
+            focus = data.get("focusSession") or {}
+            if not focus.get("active"):
+                return False
+            ends_at = focus.get("endsAt")
+            if ends_at:
+                from datetime import datetime, timezone
+                try:
+                    ends_dt = datetime.fromisoformat(str(ends_at).replace("Z", "+00:00"))
+                    if datetime.now(timezone.utc) >= ends_dt:
+                        return False
+                except Exception:
+                    pass
+            return True
+        except Exception:
+            return False
+
     def chat(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self._is_focus_mode_active():
+            return {
+                "error": "FOCUS_MODE_ACTIVE",
+                "reply": "Focus Mode is on — AI is unavailable until you submit or end Focus Mode.",
+            }
         from zeno.ultra.flags import enabled
         from zeno.ultra.timing import TurnTiming, bind_turn_timing, create_turn_timing
 
@@ -1896,6 +2199,10 @@ class ZenoDesktopApi(ProjectsApi):
                 )
 
         # Automatic live web search & website inspection enrichment
+        is_ollama_turn = requested_model.lower().startswith("ollama:") or (
+            os.getenv("ZENO_CONNECTION_MODE", "api").strip().lower() == "ollama"
+            and not requested_model.lower().startswith(("gemini-", "claude-", "openrouter/", "gpt-", "o3-"))
+        )
         url_matches = re.findall(
             r'(?:https?://)?([a-zA-Z0-9-]+\.(?:com|org|net|edu|gov|io|ng|co|ai|app|dev|xyz|info)(?:/[^\s]*)?)',
             message,
@@ -1908,11 +2215,14 @@ class ZenoDesktopApi(ProjectsApi):
                 from zeno.tools.web_tools import fetch_webpage_content
                 web_res = fetch_webpage_content(target_site)
                 if web_res.get("ok"):
+                    page_content = str(web_res.get("content") or "")
+                    if is_ollama_turn and len(page_content) > 1200:
+                        page_content = page_content[:1200] + "\n...[trimmed for local model speed]"
                     message += (
                         f"\n\n[Live Web Inspection for {web_res.get('url')}]:\n"
                         f"Page Title: {web_res.get('title')}\n"
                         f"Meta Description: {web_res.get('description')}\n"
-                        f"Page Content:\n{web_res.get('content')}\n"
+                        f"Page Content:\n{page_content}\n"
                         f"[End of Live Web Inspection. Use the verified information above to provide a complete, informative answer.]\n"
                     )
                     tools_used.append("inspect_webpage")
@@ -1937,10 +2247,10 @@ class ZenoDesktopApi(ProjectsApi):
                 )
                 clean_q = re.sub(r"(?i)^(?:and\s+)?(?:send it back to me|give me the link|tell me about)\s*", "", clean_q).strip()
                 target_q = clean_q if len(clean_q) > 2 else message
-                s_results = web_search(target_q, max_results=5)
+                s_results = web_search(target_q, max_results=3 if is_ollama_turn else 5)
                 if s_results:
                     snippets = "\n\n".join(
-                        f"{i+1}. [{r.get('title')}]({r.get('url')})\n   {r.get('snippet')}"
+                        f"{i+1}. [{r.get('title')}]({r.get('url')})\n   {str(r.get('snippet') or '')[:220 if is_ollama_turn else 600]}"
                         for i, r in enumerate(s_results)
                     )
                     message += (
@@ -1973,6 +2283,32 @@ class ZenoDesktopApi(ProjectsApi):
             except Exception as e:
                 logger.warning("Automatic memory update failed: %s", e)
                 message += "\n\n[Persistent Memory Save Failed]: The memory update could not be saved. Do not claim it was remembered."
+
+        # 0. Local Ollama routing (must run BEFORE Groq llama/mixtral prefix matching)
+        _load_env_once()
+        connection_mode = os.getenv("ZENO_CONNECTION_MODE", "api").strip().lower()
+        if requested_model.lower().startswith("ollama:") or (
+            connection_mode == "ollama"
+            and not requested_model.lower().startswith(("gemini-", "claude-", "openrouter/", "gpt-", "o3-"))
+        ):
+            res = self._call_ollama_chat(
+                requested_model,
+                history,
+                message,
+                image_attachments,
+                system_prompt=ultra_system_prompt,
+                stream_callback=stream_callback,
+                stream_reset_callback=stream_reset_callback,
+                thread_id=stream_thread_id,
+            )
+            self._end_chat_stream(stream_thread_id)
+            opt_profile = getattr(self, "_cached_ollama_optimization", None) or {}
+            skip_bg_mem = bool(opt_profile.get("app_tweaks", {}).get("disable_background_memory_extraction"))
+            if res and not res.get("error") and res.get("reply") and mode != "title" and not skip_bg_mem:
+                self._trigger_background_memory_extraction(
+                    history, memory_user_message, res["reply"], project_id=project_id
+                )
+            return res
 
         # 1. Non-Gemini models routing (Claude, OpenRouter, OpenAI, Groq)
         if "claude" in requested_model.lower():
@@ -2488,6 +2824,272 @@ class ZenoDesktopApi(ProjectsApi):
                 return {"error": str(http_err)}
         except Exception as exc:
             return {"error": str(exc)}
+
+    def _call_ollama_chat(
+        self,
+        model: str,
+        history: list[dict[str, Any]],
+        message: str,
+        attachments: Optional[list[dict[str, Any]]] = None,
+        system_prompt: Optional[str] = None,
+        stream_callback: Optional[Callable[[str], None]] = None,
+        stream_reset_callback: Optional[Callable[[], None]] = None,
+        thread_id: str = "",
+    ) -> dict[str, Any]:
+        """Stream or run a chat turn against the local Ollama daemon using tiered Ollambo orchestration."""
+        from zeno.ollama_service import (
+            compute_ollama_optimization_profile,
+            get_ollama_host,
+            scan_system_specs,
+        )
+        from zeno.ollama_orchestrator import (
+            classify_prompt_route,
+            compact_messages_with_hysteresis,
+            compute_ollama_metrics,
+            estimate_tokens,
+            get_task_generation_options,
+            merge_continuation,
+            update_token_ratio,
+        )
+        from zeno.perf_mode import get_mode
+
+        clean_model = model[7:] if model.lower().startswith("ollama:") else model
+        host = get_ollama_host()
+        endpoint = f"{host}/api/chat"
+
+        opt = getattr(self, "_cached_ollama_optimization", None)
+        if not isinstance(opt, dict):
+            specs = getattr(self, "_cached_ollama_specs", None) or scan_system_specs()
+            self._cached_ollama_specs = specs
+            opt = compute_ollama_optimization_profile(
+                specs=specs,
+                auto_optimize=os.getenv("ZENO_OLLAMA_AUTO_OPTIMIZE", "true").lower() in ("true", "1", "yes"),
+                perf_mode_override=get_mode(),
+            )
+            self._cached_ollama_optimization = opt
+
+        tweaks = opt.get("app_tweaks") or {}
+        orch = opt.get("orchestration") or {}
+        max_hist = int(tweaks.get("max_history_messages") or 8)
+        compact_prompt = bool(tweaks.get("compact_system_prompt"))
+        base_options = dict(opt.get("ollama_options") or {})
+        keep_alive = str(opt.get("keep_alive") or "5m")
+
+        # 1. Sticky heuristic routing (chat / code / hybrid) with zero extra model calls
+        route_map = getattr(self, "_ollama_thread_routes", None)
+        if not isinstance(route_map, dict):
+            route_map = {}
+            self._ollama_thread_routes = route_map
+        route_key = thread_id or "__default__"
+        route = classify_prompt_route(message, last_route=route_map.get(route_key, "chat"))
+        route_map[route_key] = route
+        ollama_options = get_task_generation_options(route, base_options)
+        num_ctx = int(ollama_options.get("num_ctx") or 4096)
+        num_predict = int(ollama_options.get("num_predict") or 2048)
+
+        effective_system = system_prompt
+        if not effective_system:
+            if compact_prompt or opt.get("profile_key") != "max_performance":
+                effective_system = (
+                    "You are ZenoThistle, a helpful, direct personal AI assistant running locally via Ollama. "
+                    "Be clear, concise, and practical. Do not use emojis. If you are unsure, say so."
+                )
+            else:
+                effective_system = ORCHID_SYSTEM_PROMPT
+
+        raw_messages: list[dict[str, Any]] = []
+        if effective_system:
+            raw_messages.append({"role": "system", "content": effective_system})
+
+        for h in history[-max_hist:]:
+            role = "user" if h.get("role") == "user" else "assistant"
+            content = str(h.get("content") or "")
+            if content:
+                raw_messages.append({"role": role, "content": content})
+
+        user_msg: dict[str, Any] = {"role": "user", "content": message}
+        images: list[str] = []
+        for attachment in attachments or []:
+            mime_type = str(attachment.get("type") or "")
+            encoded = str(attachment.get("base64") or "")
+            if mime_type.startswith("image/") and encoded:
+                if "," in encoded and encoded.startswith("data:"):
+                    encoded = encoded.split(",", 1)[1]
+                images.append(encoded)
+        if images:
+            user_msg["images"] = images
+        raw_messages.append(user_msg)
+
+        # 2. Hysteresis compaction (75% -> 50%/45%) + cache-friendly ordering + sanitization
+        ratio_map = getattr(self, "_ollama_token_ratios", None)
+        if not isinstance(ratio_map, dict):
+            ratio_map = {}
+            self._ollama_token_ratios = ratio_map
+        token_ratio = float(ratio_map.get(clean_model, 1.0))
+
+        messages, did_compact, _ = compact_messages_with_hysteresis(
+            raw_messages,
+            num_ctx=num_ctx,
+            num_predict=num_predict,
+            trigger_ratio=float(orch.get("compaction_trigger_ratio", 0.75)),
+            target_ratio=float(orch.get("compaction_target_ratio", 0.50)),
+            keep_recent=int(orch.get("keep_recent_messages", 4)),
+            token_ratio=token_ratio,
+        )
+        est_prompt_tokens = sum(estimate_tokens(str(m.get("content") or ""), token_ratio) + 6 for m in messages)
+
+        use_stream = bool(stream_callback)
+
+        def _post_ollama(req_messages: list[dict[str, Any]], include_think_false: bool) -> dict[str, Any]:
+            request_payload: dict[str, Any] = {
+                "model": clean_model,
+                "messages": req_messages,
+                "stream": use_stream,
+                "keep_alive": keep_alive,
+            }
+            if include_think_false:
+                # Disable internal reasoning tokens on local thinking models (e.g. gemma4/qwen3/deepseek-r1)
+                # so visible tokens stream out immediately without timing out.
+                request_payload["think"] = False
+            if ollama_options:
+                request_payload["options"] = ollama_options
+
+            body = json.dumps(request_payload).encode("utf-8")
+            req = urllib.request.Request(
+                endpoint,
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+
+            if use_stream and stream_callback is not None:
+                if thread_id:
+                    self._emit_chat_stream(thread_id, "stage", f"Running local model ({clean_model})...")
+                reply_parts: list[str] = []
+                final_chunk: dict[str, Any] = {}
+                with urllib.request.urlopen(req, timeout=360) as resp:
+                    for raw_line in resp:
+                        if self._check_abort() or (
+                            thread_id and hasattr(self, "_is_chat_stream_aborted") and self._is_chat_stream_aborted(thread_id)
+                        ):
+                            break
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line:
+                            continue
+                        chunk = json.loads(line)
+                        if chunk.get("error"):
+                            return {"error": str(chunk["error"]), "reply": str(chunk["error"])}
+                        msg_obj = chunk.get("message") or {}
+                        token = msg_obj.get("content") or ""
+                        if isinstance(token, str) and token:
+                            reply_parts.append(token)
+                            stream_callback(token)
+                        if chunk.get("done"):
+                            final_chunk = chunk
+                            break
+                reply = "".join(reply_parts)
+                return {
+                    "reply": reply,
+                    "final_chunk": final_chunk,
+                    "done_reason": str(final_chunk.get("done_reason") or "stop"),
+                    "prompt_eval_count": int(final_chunk.get("prompt_eval_count") or 0),
+                    "eval_count": int(final_chunk.get("eval_count") or 0),
+                }
+
+            with urllib.request.urlopen(req, timeout=360) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                data = json.loads(raw)
+                if data.get("error"):
+                    return {"error": str(data["error"]), "reply": str(data["error"])}
+                reply = str((data.get("message") or {}).get("content") or "")
+                return {
+                    "reply": reply,
+                    "final_chunk": data,
+                    "done_reason": str(data.get("done_reason") or "stop"),
+                    "prompt_eval_count": int(data.get("prompt_eval_count") or 0),
+                    "eval_count": int(data.get("eval_count") or 0),
+                }
+
+        def _do_request(include_think_false: bool) -> dict[str, Any]:
+            res = _post_ollama(messages, include_think_false)
+            if res.get("error"):
+                return res
+
+            full_reply = str(res.get("reply") or "")
+            total_in = int(res.get("prompt_eval_count") or 0)
+            total_out = int(res.get("eval_count") or 0)
+            last_chunk = res.get("final_chunk") or {}
+            done_reason = str(res.get("done_reason") or "stop")
+
+            # 3. Bounded continuation if output hit num_predict on code/hybrid tasks
+            max_cont = int(orch.get("max_continuations") or 0)
+            if done_reason == "length" and route in ("code", "hybrid") and max_cont > 0 and full_reply:
+                cont_messages = list(messages)
+                for _ in range(max_cont):
+                    if self._check_abort() or (
+                        thread_id and hasattr(self, "_is_chat_stream_aborted") and self._is_chat_stream_aborted(thread_id)
+                    ):
+                        break
+                    cont_messages = cont_messages + [
+                        {"role": "assistant", "content": full_reply},
+                        {"role": "user", "content": "Continue exactly from where you stopped, without repeating any previous text."},
+                    ]
+                    # Avoid double-streaming overlap by capturing non-streamed or buffered suffix if needed
+                    cont_res = _post_ollama(cont_messages, include_think_false)
+                    if cont_res.get("error"):
+                        break
+                    cont_text = str(cont_res.get("reply") or "")
+                    if not cont_text:
+                        break
+                    full_reply = merge_continuation(full_reply, cont_text)
+                    total_out += int(cont_res.get("eval_count") or 0)
+                    last_chunk = cont_res.get("final_chunk") or last_chunk
+                    if str(cont_res.get("done_reason") or "stop") != "length":
+                        break
+
+            # 4. Calibrate token ratio & compute metrics
+            if orch.get("calibrate_tokens", True) and total_in > 0 and did_compact:
+                ratio_map[clean_model] = update_token_ratio(token_ratio, est_prompt_tokens, total_in)
+            elif orch.get("calibrate_tokens", True) and total_in > 0 and clean_model not in ratio_map:
+                ratio_map[clean_model] = update_token_ratio(token_ratio, est_prompt_tokens, total_in)
+
+            metrics = compute_ollama_metrics(last_chunk, num_ctx=num_ctx) if orch.get("track_metrics", True) else {}
+            metrics["route"] = route
+            metrics["compacted"] = did_compact
+            return {
+                "reply": full_reply,
+                "inputTokens": total_in or max(1, est_prompt_tokens),
+                "outputTokens": total_out or max(1, len(full_reply) // 4),
+                "modelUsed": f"ollama:{clean_model}",
+                "metrics": metrics,
+            }
+
+        try:
+            try:
+                return _do_request(include_think_false=True)
+            except urllib.error.HTTPError as http_err:
+                if http_err.code == 400:
+                    # Fallback for older Ollama versions or models that reject the `think` parameter
+                    return _do_request(include_think_false=False)
+                raise
+        except urllib.error.HTTPError as http_err:
+            err_text = ""
+            try:
+                err_body = http_err.read().decode("utf-8", errors="replace")
+                err_text = str(json.loads(err_body).get("error") or err_body)
+            except Exception:
+                err_text = str(http_err)
+            return {
+                "error": f"Ollama HTTP {http_err.code}: {err_text}",
+                "reply": f"Ollama could not run `{clean_model}`: {err_text}",
+            }
+        except urllib.error.URLError:
+            return {
+                "error": "OLLAMA_UNREACHABLE",
+                "reply": f"Could not connect to Ollama at {host}. Open Settings -> Providers -> Connect to Ollama to start the service.",
+            }
+        except Exception as exc:
+            return {"error": str(exc), "reply": f"Ollama error: {exc}"}
 
     def _call_openai_compat_chat(
         self,
@@ -3098,6 +3700,20 @@ class ZenoDesktopApi(ProjectsApi):
             )
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+
+    def get_safety_logs(self, payload: Any = None, *args, **kwargs) -> list[dict[str, Any]]:
+        """Retrieve recent Orchid safety and tool action logs."""
+        limit = 25
+        if isinstance(payload, dict) and payload.get("limit"):
+            try:
+                limit = max(1, min(100, int(payload["limit"])))
+            except Exception:
+                limit = 25
+        try:
+            return get_recent_action_logs(limit=limit)
+        except Exception as exc:
+            logger.warning("Could not load safety logs: %s", exc)
+            return []
 
     def clear_safety_evaluations(self, payload: Any = None, *args, **kwargs) -> dict[str, Any]:
         """Clear action logs from SQLite safety database."""

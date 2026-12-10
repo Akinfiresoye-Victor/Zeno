@@ -996,7 +996,7 @@ export const ThistleIdePage: React.FC<ThistleIdePageProps> = ({
   const lineCount = activeTab ? Math.max(1, activeTab.content.split('\n').length) : 0;
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)]">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-transparent text-[var(--text)]">
       {/* Top IDE Toolbar */}
       <div
         data-mascot-floor="true"

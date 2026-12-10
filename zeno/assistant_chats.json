@@ -1,5 +1,67 @@
 [
   {
+    "id": "thread-1796867173318",
+    "title": "Help me check how",
+    "messages": [
+      {
+        "id": "msg-1796867173314",
+        "role": "user",
+        "content": "can you help me check how much Asus Aspire 7 is on jiji like the best price and spec",
+        "timestamp": "02:46 AM",
+        "attachments": []
+      },
+      {
+        "id": "msg-err-1796867353401",
+        "role": "assistant",
+        "content": "Error: Ollama error: timed out",
+        "timestamp": "02:49 AM",
+        "thinkingLevel": "Auto"
+      }
+    ],
+    "created_at": "2026-12-10T01:46:13.318Z",
+    "last_activity": 1796867173.318,
+    "model": "gemini-2.5-flash",
+    "total_tokens": {
+      "input": 0,
+      "output": 0
+    },
+    "project_id": null,
+    "source": "assistant"
+  },
+  {
+    "id": "thread-1796865553436",
+    "title": "Hey",
+    "messages": [
+      {
+        "id": "msg-1796865553429",
+        "role": "user",
+        "content": "hey",
+        "timestamp": "02:19 AM",
+        "attachments": []
+      },
+      {
+        "id": "msg-1796865673117",
+        "role": "assistant",
+        "content": "Hello. How can I help you today?",
+        "timestamp": "02:21 AM",
+        "tokens": {
+          "input": 67,
+          "output": 115
+        },
+        "thinkingLevel": "Auto"
+      }
+    ],
+    "created_at": "2026-12-10T01:19:13.436Z",
+    "last_activity": 1796865553.437,
+    "model": "gemini-2.5-flash",
+    "total_tokens": {
+      "input": 0,
+      "output": 0
+    },
+    "project_id": null,
+    "source": "assistant"
+  },
+  {
     "id": "thread-1796356525344",
     "title": "Acer Aspire 7 Overview",
     "messages": [
@@ -31,7 +93,9 @@
     "total_tokens": {
       "input": 0,
       "output": 0
-    }
+    },
+    "project_id": null,
+    "source": "assistant"
   },
   {
     "id": "thread-1796355878466",
@@ -66,7 +130,9 @@
     "total_tokens": {
       "input": 0,
       "output": 0
-    }
+    },
+    "project_id": null,
+    "source": "assistant"
   },
   {
     "id": "thread-1796355202829",
@@ -100,7 +166,9 @@
     "total_tokens": {
       "input": 0,
       "output": 0
-    }
+    },
+    "project_id": null,
+    "source": "assistant"
   },
   {
     "id": "thread-1796352007052",
@@ -134,7 +202,9 @@
     "total_tokens": {
       "input": 0,
       "output": 0
-    }
+    },
+    "project_id": null,
+    "source": "assistant"
   },
   {
     "id": "thread-1796350092571",
@@ -190,7 +260,9 @@
     "total_tokens": {
       "input": 0,
       "output": 0
-    }
+    },
+    "project_id": null,
+    "source": "assistant"
   },
   {
     "id": "thread-1796344526704",
@@ -297,7 +369,9 @@
     "total_tokens": {
       "input": 0,
       "output": 0
-    }
+    },
+    "project_id": null,
+    "source": "assistant"
   },
   {
     "id": "thread-1794857931957",
@@ -436,6 +510,8 @@
     "total_tokens": {
       "input": 0,
       "output": 0
-    }
+    },
+    "project_id": null,
+    "source": "assistant"
   }
 ]

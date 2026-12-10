@@ -77,8 +77,8 @@ export const CodeEditorViewer: React.FC<CodeEditorViewerProps> = ({
 
   return (
     <div className="flex h-full flex-col gap-2">
-      <div className="flex items-center justify-between border-b border-white/10 pb-2 text-[12px]">
-        <div className="flex items-center gap-2 text-white/55">
+      <div className="flex items-center justify-between border-b border-[var(--line)] pb-2 text-[12px]">
+        <div className="flex items-center gap-2 text-[var(--text-2)]">
           <span className="font-mono">{fileName}</span>
           <span>•</span>
           <span>{lineCount} lines</span>
@@ -90,7 +90,7 @@ export const CodeEditorViewer: React.FC<CodeEditorViewerProps> = ({
             type="button"
             onClick={handleSave}
             disabled={!isDirty || isSaving}
-            className="flex h-7 items-center gap-1.5 rounded border border-white/20 px-3 text-[12px] font-medium text-white transition-colors hover:bg-white/10 disabled:opacity-40"
+            className="flex h-7 items-center gap-1.5 rounded border border-[var(--line-strong)] px-3 text-[12px] font-medium text-[var(--text)] transition-colors hover:bg-[var(--surface-2)] disabled:opacity-40"
           >
             {justSaved ? <Check size={13} className="text-acid-400" /> : <Save size={13} />}
             <span>{isSaving ? 'Saving...' : justSaved ? 'Saved' : 'Save (Ctrl+S)'}</span>
@@ -98,11 +98,11 @@ export const CodeEditorViewer: React.FC<CodeEditorViewerProps> = ({
         )}
       </div>
 
-      <div className="flex min-h-0 flex-1 overflow-hidden rounded-control border border-white/12 bg-[#070709]">
+      <div className="flex min-h-0 flex-1 overflow-hidden rounded-control border border-[var(--line)] bg-[var(--bg)]">
         <div
           ref={gutterRef}
           aria-hidden="true"
-          className="select-none overflow-hidden border-r border-white/10 bg-white/[0.02] px-2.5 py-3 text-right font-mono text-[12px] leading-[20px] text-white/30"
+          className="select-none overflow-hidden border-r border-[var(--line)] bg-[var(--surface-1)] px-2.5 py-3 text-right font-mono text-[12px] leading-[20px] text-[var(--text-3)]"
         >
           {Array.from({ length: lineCount }, (_, i) => (
             <div key={i + 1}>{i + 1}</div>
@@ -126,7 +126,7 @@ export const CodeEditorViewer: React.FC<CodeEditorViewerProps> = ({
               gutterRef.current.scrollTop = e.currentTarget.scrollTop;
             }
           }}
-          className="h-full w-full flex-1 resize-none bg-transparent p-3 font-mono text-[13px] leading-[20px] text-white outline-none selection:bg-white/20"
+          className="h-full w-full flex-1 resize-none bg-transparent p-3 font-mono text-[13px] leading-[20px] text-[var(--text)] outline-none selection:bg-[var(--surface-2)]"
         />
       </div>
     </div>

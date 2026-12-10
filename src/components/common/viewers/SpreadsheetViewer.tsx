@@ -44,7 +44,7 @@ export const SpreadsheetViewer: React.FC<SpreadsheetViewerProps> = ({
               type="button"
               onClick={() => setActiveSheetIdx(idx)}
               className={`rounded px-2.5 py-1 ${
-                idx === activeSheetIdx ? 'bg-white text-black font-medium' : 'bg-white/[0.05] text-white/60 hover:text-white'
+                idx === activeSheetIdx ? 'bg-[var(--text)] text-[var(--bg)] font-medium' : 'bg-[var(--surface-1)] text-[var(--text-2)] hover:text-[var(--text)]'
               }`}
             >
               {s.name}
@@ -59,14 +59,14 @@ export const SpreadsheetViewer: React.FC<SpreadsheetViewerProps> = ({
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               placeholder="Filter rows..."
-              className="h-7 rounded border border-white/15 bg-white/[0.04] px-2.5 text-[12px] text-white outline-none placeholder:text-white/35"
+              className="h-7 rounded border border-[var(--line-strong)] bg-[var(--surface-1)] px-2.5 text-[12px] text-[var(--text)] outline-none placeholder:text-[var(--text-3)]"
             />
           )}
           {editable && rawText !== undefined && (
             <button
               type="button"
               onClick={() => setViewMode(viewMode === 'table' ? 'raw' : 'table')}
-              className="h-7 rounded border border-white/15 px-2.5 text-white/75 hover:bg-white/10"
+              className="h-7 rounded border border-[var(--line-strong)] px-2.5 text-[var(--text-2)] hover:bg-[var(--surface-2)]"
             >
               {viewMode === 'table' ? 'Edit Raw' : 'Table View'}
             </button>
@@ -79,13 +79,13 @@ export const SpreadsheetViewer: React.FC<SpreadsheetViewerProps> = ({
           <CodeEditorViewer initialText={rawText} fileName={fileName} onSave={onSave} />
         </div>
       ) : (
-        <div className="flex-1 overflow-auto rounded-control border border-white/12">
+        <div className="flex-1 overflow-auto rounded-control border border-[var(--line)]">
           <table className="w-full border-collapse text-left font-mono text-[12px]">
-            <thead className="sticky top-0 bg-[#111114] text-white/80">
+            <thead className="sticky top-0 bg-[var(--surface-1)] text-[var(--text)]">
               <tr>
-                <th className="border-b border-r border-white/10 px-2.5 py-1.5 text-white/35">#</th>
+                <th className="border-b border-r border-[var(--line)] px-2.5 py-1.5 text-[var(--text-3)]">#</th>
                 {headers.map((h, i) => (
-                  <th key={i} className="border-b border-r border-white/10 px-2.5 py-1.5 font-semibold">
+                  <th key={i} className="border-b border-r border-[var(--line)] px-2.5 py-1.5 font-semibold">
                     {h || `Col ${i + 1}`}
                   </th>
                 ))}
@@ -93,10 +93,10 @@ export const SpreadsheetViewer: React.FC<SpreadsheetViewerProps> = ({
             </thead>
             <tbody>
               {bodyRows.map((row, rIdx) => (
-                <tr key={rIdx} className="border-b border-white/8 hover:bg-white/[0.03]">
-                  <td className="border-r border-white/10 px-2.5 py-1 text-white/35">{rIdx + 1}</td>
+                <tr key={rIdx} className="border-b border-[var(--line)] hover:bg-[var(--surface-1)]">
+                  <td className="border-r border-[var(--line)] px-2.5 py-1 text-[var(--text-3)]">{rIdx + 1}</td>
                   {headers.map((_, cIdx) => (
-                    <td key={cIdx} className="border-r border-white/10 px-2.5 py-1 text-white/80">
+                    <td key={cIdx} className="border-r border-[var(--line)] px-2.5 py-1 text-[var(--text)]">
                       {row[cIdx] ?? ''}
                     </td>
                   ))}

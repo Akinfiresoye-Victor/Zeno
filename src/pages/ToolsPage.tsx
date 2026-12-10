@@ -89,7 +89,7 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({ onAttachToolInChat }) => {
   }, [tools, searchQuery, selectedCategory]);
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-black text-white">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-transparent text-white">
       {/* Top toolbar */}
       <div className="border-b border-white/10 px-6 py-4">
         <div className="flex flex-wrap items-center justify-between gap-4">

@@ -71,6 +71,24 @@ def build_executable() -> int:
         cmd.append(f"--add-data={icon_file}{data_separator}.")
         cmd.append(f"--add-data={icon_file}{data_separator}dist")
 
+    # Ensure editable `agent_tools` (zai-tools, +64 tools) and `langchain_core` are bundled
+    try:
+        probe = subprocess.run(
+            [py_exe, "-c", "import agent_tools; print(agent_tools.__file__)"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        agent_tools_file = Path(probe.stdout.strip()).resolve()
+        if agent_tools_file.is_file():
+            cmd.append(f"--paths={agent_tools_file.parent}")
+            cmd.append("--hidden-import=agent_tools")
+            cmd.append("--collect-all=langchain_core")
+            cmd.append(f"--add-data={agent_tools_file}{data_separator}.")
+            print(f"[+] Bundling Zai tools from: {agent_tools_file}")
+    except Exception as exc:
+        print(f"[!] Warning: Could not locate agent_tools for bundling: {exc}")
+
     cmd.append(str(main_script))
 
     for frontend_entry in sorted(dist_web.iterdir()):

@@ -257,7 +257,7 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ apiKey, activeModel }) =
   const isNoticeProblem = /failed|error/i.test(notice);
 
   return (
-    <div className="flex flex-1 overflow-hidden bg-black">
+    <div className="flex flex-1 overflow-hidden bg-transparent">
       {/* ------------------------------------------------ Main memory area */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Header */}

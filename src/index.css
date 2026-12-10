@@ -264,6 +264,21 @@ button, nav, label, [role="tab"], [role="tablist"], .no-select {
 .composer:focus-within { border-color: var(--line-strong); box-shadow: none; }
 .composer:has(textarea:focus) { border-color: var(--text-2); }
 
+input, textarea, select {
+  color-scheme: inherit;
+}
+
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+textarea:-webkit-autofill,
+textarea:-webkit-autofill:hover,
+textarea:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--text);
+  caret-color: var(--text);
+  transition: background-color 9999s ease-out 0s;
+}
+
 /* Splash fade, driven by main.tsx */
 #zeno-splash.is-leaving {
   opacity: 0;

@@ -47,6 +47,8 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({ filePath, onCl
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
   const sheetRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     let isMounted = true;
@@ -82,13 +84,16 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({ filePath, onCl
   }, [filePath]);
 
   useEffect(() => {
-    sheetRef.current?.focus();
+    const active = document.activeElement;
+    if (!active || !sheetRef.current?.contains(active)) {
+      sheetRef.current?.focus();
+    }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, []);
 
   const handleCopy = async () => {
     if (!fileData?.text) return;
@@ -243,7 +248,7 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({ filePath, onCl
             <div className="fv-body">
               <Suspense
                 fallback={
-                  <div className="flex flex-1 items-center justify-center text-[13px] text-white/50">
+                  <div className="flex flex-1 items-center justify-center text-[13px] text-[var(--text-3)]">
                     Loading {kind} viewer engine...
                   </div>
                 }

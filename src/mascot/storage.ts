@@ -355,3 +355,63 @@ export function randomizeOutfit(): MascotOutfit {
     accessoryColors: accColors,
   };
 }
+
+export const OUTFIT_SLOTS_STORAGE_KEY = 'zenothistle.mascot.outfitSlots.v1';
+
+export interface SavedOutfitSlot {
+  slotIndex: number;
+  name: string;
+  outfit: MascotOutfit;
+  savedAt: string;
+}
+
+export function loadSavedOutfitSlots(): (SavedOutfitSlot | null)[] {
+  const empty: (SavedOutfitSlot | null)[] = [null, null, null];
+  try {
+    const raw = localStorage.getItem(OUTFIT_SLOTS_STORAGE_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return empty;
+    return [0, 1, 2].map((idx) => {
+      const item = parsed[idx];
+      if (!item || typeof item !== 'object' || !item.outfit) return null;
+      return {
+        slotIndex: idx,
+        name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : `Outfit ${idx + 1}`,
+        outfit: sanitizeOutfit(item.outfit),
+        savedAt: typeof item.savedAt === 'string' ? item.savedAt : new Date().toISOString(),
+      };
+    });
+  } catch {
+    return empty;
+  }
+}
+
+export function saveOutfitSlot(
+  slotIndex: number,
+  name: string,
+  outfit: MascotOutfit,
+): (SavedOutfitSlot | null)[] {
+  const slots = loadSavedOutfitSlots();
+  if (slotIndex < 0 || slotIndex > 2) return slots;
+  slots[slotIndex] = {
+    slotIndex,
+    name: name.trim() || `Outfit ${slotIndex + 1}`,
+    outfit: sanitizeOutfit(outfit),
+    savedAt: new Date().toISOString(),
+  };
+  try {
+    localStorage.setItem(OUTFIT_SLOTS_STORAGE_KEY, JSON.stringify(slots));
+  } catch {}
+  return slots;
+}
+
+export function clearOutfitSlot(slotIndex: number): (SavedOutfitSlot | null)[] {
+  const slots = loadSavedOutfitSlots();
+  if (slotIndex < 0 || slotIndex > 2) return slots;
+  slots[slotIndex] = null;
+  try {
+    localStorage.setItem(OUTFIT_SLOTS_STORAGE_KEY, JSON.stringify(slots));
+  } catch {}
+  return slots;
+}

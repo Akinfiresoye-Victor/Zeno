@@ -305,9 +305,16 @@
   cursor: pointer;
 }
 
-.set-segmented button[aria-pressed='true'] {
+.set-segmented button[aria-pressed='true'],
+.set-segmented button[aria-selected='true'] {
   background: var(--text);
   color: var(--bg);
+}
+
+.set-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
 }
 
 .set-perf-segmented {

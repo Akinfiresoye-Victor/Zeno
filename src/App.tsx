@@ -1,14 +1,17 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   NavigationTab,
   AssistantThread,
   ApiKeySlot,
   SystemTelemetry,
+  ConnectionMode,
+  OllamaScanResult,
 } from './types';
 import { api } from './services/api';
 import { projectsApi } from './services/projectsApi';
 import { Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
+import { SplitWorkspacePane } from './components/layout/SplitWorkspacePane';
 import { UltraTimingOverlay } from './components/layout/UltraTimingOverlay';
 import { AssistantPage } from './pages/AssistantPage';
 import { ThistleIdePage } from './pages/ThistleIdePage';
@@ -18,11 +21,24 @@ import { MemoryPage } from './pages/MemoryPage';
 import { MascotPage } from './pages/MascotPage';
 import { ThistleMiniPage } from './pages/ThistleMiniPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { HelpPage } from './pages/HelpPage';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { StudyPage } from './pages/StudyPage';
 import { FileViewerModal } from './components/common/FileViewerModal';
 import { MascotProvider } from './components/mascot/MascotProvider';
 import { MascotOverlay } from './components/mascot/MascotOverlay';
+import { ThemeStage } from './scenes/ThemeStage';
+import { StudyToolsProvider } from './context/StudyToolsContext';
+import { TimerWidget } from './components/study/TimerWidget';
+import { FocusModeBanner } from './components/study/FocusModeBanner';
+import { AssessmentSetupModal } from './components/study/AssessmentSetupModal';
+import { AssessmentRunner } from './components/study/AssessmentRunner';
+import { AssessmentResults } from './components/study/AssessmentResults';
+import { MermaidTool } from './components/study/MermaidTool';
+import { FlashcardsTool } from './components/study/FlashcardsTool';
+import { SummaryTool } from './components/study/SummaryTool';
+import { ScratchpadTool } from './components/study/ScratchpadTool';
+import { StudyStatsDashboard } from './components/study/StudyStatsDashboard';
 import { mascotBus } from './mascot/bus';
 import { mascotContext } from './mascot/context';
 import { isTheme } from './ui/theme';
@@ -54,7 +70,12 @@ export default function App() {
   const [workspaceDir, setWorkspaceDir] = useState<string>('~/Documents/ZenoWorkspace');
   const [isGenerating, setIsGenerating] = useState(false);
 
-  const availableModels = useMemo(() => {
+  const [connectionMode, setConnectionMode] = useState<ConnectionMode>('api');
+  const [ollamaHost, setOllamaHost] = useState<string>('http://127.0.0.1:11434');
+  const [ollamaAutoOptimize, setOllamaAutoOptimize] = useState<boolean>(true);
+  const [ollamaScan, setOllamaScan] = useState<OllamaScanResult | null>(null);
+
+  const apiAvailableModels = useMemo(() => {
     const list: string[] = [];
     apiKeySlots.forEach((slot) => {
       if (slot.key && slot.key.trim().length > 0) {
@@ -66,6 +87,18 @@ export default function App() {
     });
     return list.length > 0 ? list : ['gemini-3.5-flash-lite'];
   }, [apiKeySlots]);
+
+  const ollamaAvailableModels = useMemo(() => {
+    if (!ollamaScan?.models?.length) return [];
+    return ollamaScan.models.map((m) => `ollama:${m.name}`);
+  }, [ollamaScan]);
+
+  const availableModels = useMemo(() => {
+    if (connectionMode === 'ollama' && ollamaAvailableModels.length > 0) {
+      return ollamaAvailableModels;
+    }
+    return apiAvailableModels;
+  }, [connectionMode, ollamaAvailableModels, apiAvailableModels]);
 
   const [activeModel, setActiveModel] = useState<string>('gemini-3.5-flash-lite');
 
@@ -84,6 +117,23 @@ export default function App() {
   const [viewerPath, setViewerPath] = useState<string | null>(null);
   const [pendingToolAttach, setPendingToolAttach] = useState<string | null>(null);
   const [filesRefreshKey, setFilesRefreshKey] = useState(0);
+  const [isGlobalSplit, setIsGlobalSplit] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('zeno-global-split-open') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [globalSplitRatio, setGlobalSplitRatio] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('zeno-global-split-ratio'));
+      return Number.isFinite(saved) && saved >= 0.25 && saved <= 0.75 ? saved : 0.55;
+    } catch {
+      return 0.55;
+    }
+  });
+  const [isDraggingGlobalSplit, setIsDraggingGlobalSplit] = useState(false);
+  const mainSplitRef = useRef<HTMLElement>(null);
   const liteMode = useLiteMode();
   const perfMode = usePerformanceMode();
   const isIdeDisabled = perfMode === 'low';
@@ -102,6 +152,29 @@ export default function App() {
   useEffect(() => {
     mascotContext.setWorkspaceName(workspaceDir);
   }, [workspaceDir]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('zeno-global-split-open', String(isGlobalSplit));
+    } catch {}
+  }, [isGlobalSplit]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('zeno-global-split-ratio', String(globalSplitRatio));
+    } catch {}
+  }, [globalSplitRatio]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === '\\') {
+        e.preventDefault();
+        setIsGlobalSplit((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   useEffect(() => {
     const waitForBridge = (): Promise<boolean> =>
@@ -184,6 +257,22 @@ export default function App() {
           }
           if (settings.defaultWorkspace) {
             setWorkspaceDir(settings.defaultWorkspace);
+          }
+          const savedMode: ConnectionMode = settings.connectionMode === 'ollama' ? 'ollama' : 'api';
+          setConnectionMode(savedMode);
+          if (settings.ollamaHost) setOllamaHost(settings.ollamaHost);
+          if (typeof settings.ollamaAutoOptimize === 'boolean') setOllamaAutoOptimize(settings.ollamaAutoOptimize);
+          if (savedMode === 'ollama') {
+            api.ollama.connectAndScan({
+              host: settings.ollamaHost || 'http://127.0.0.1:11434',
+              model: settings.ollamaActiveModel || settings.defaultModel || '',
+              autoOptimize: settings.ollamaAutoOptimize !== false,
+            }).then((scan) => {
+              setOllamaScan(scan);
+              if (scan.activeModel && (!settings.defaultModel || !String(settings.defaultModel).startsWith('ollama:'))) {
+                setActiveModel(scan.activeModel);
+              }
+            }).catch(() => {});
           }
         }
       } catch (err: any) {
@@ -334,11 +423,111 @@ export default function App() {
     setWorkspaceDir(dir);
   };
 
+  const handleSelectActiveModel = async (m: string) => {
+    if (isGenerating) return;
+    const previousModel = activeModel;
+    setActiveModel(m);
+    try {
+      await api.settings.saveActiveModel(m);
+      if (m.startsWith('ollama:')) {
+        await api.settings.saveSettings({ ollamaActiveModel: m });
+      }
+    } catch (err: any) {
+      setActiveModel(previousModel);
+      setStartupError(`Could not save active model: ${err.message}`);
+    }
+  };
+
+  const applyOllamaProfileToApp = async (optimization?: OllamaScanResult['optimization'] | null) => {
+    if (!optimization || !ollamaAutoOptimize) return;
+    try {
+      if (!localStorage.getItem('zeno-pre-ollama-perf-mode')) {
+        localStorage.setItem('zeno-pre-ollama-perf-mode', getPerformanceMode());
+      }
+    } catch {}
+    const mode = optimization.recommended_perf_mode;
+    setPerformanceMode(mode);
+    await api.ollama.applyOptimization(mode).catch(() => {});
+    if (optimization.app_tweaks) {
+      await api.settings.saveSettings({
+        maxOutputTokens: optimization.app_tweaks.max_output_tokens,
+        maxFileReadChars: optimization.app_tweaks.max_file_read_chars,
+      }).catch(() => {});
+    }
+  };
+
+  const revertAppSettingsForApi = async () => {
+    let restored: 'low' | 'medium' | 'high' | 'ultra' = 'high';
+    try {
+      const saved = localStorage.getItem('zeno-pre-ollama-perf-mode');
+      if (saved === 'low' || saved === 'medium' || saved === 'high' || saved === 'ultra') {
+        restored = saved;
+      }
+      localStorage.removeItem('zeno-pre-ollama-perf-mode');
+    } catch {}
+    setPerformanceMode(restored);
+    await api.ollama.applyOptimization(restored).catch(() => {});
+    await api.settings.saveSettings({
+      maxOutputTokens: 4096,
+      maxFileReadChars: 20000,
+    }).catch(() => {});
+  };
+
+  const handleChangeConnectionMode = async (nextMode: ConnectionMode) => {
+    if (isGenerating) return;
+    setConnectionMode(nextMode);
+    try {
+      await api.settings.saveSettings({ connectionMode: nextMode });
+      if (nextMode === 'ollama') {
+        let scan = ollamaScan;
+        if (!scan) {
+          scan = await api.ollama.connectAndScan({
+            host: ollamaHost,
+            model: activeModel,
+            autoOptimize: ollamaAutoOptimize,
+          }).catch(() => null);
+          if (scan) setOllamaScan(scan);
+        }
+        if (scan?.status?.running && scan.models.length > 0) {
+          const target = scan.activeModel || `ollama:${scan.models[0].name}`;
+          if (!activeModel.startsWith('ollama:')) {
+            await handleSelectActiveModel(target);
+          }
+          await applyOllamaProfileToApp(scan.optimization);
+        } else {
+          setActiveTab('settings');
+        }
+      } else {
+        if (activeModel.startsWith('ollama:')) {
+          await handleSelectActiveModel(apiAvailableModels[0]);
+        }
+        await revertAppSettingsForApi();
+      }
+    } catch (err: any) {
+      setStartupError(`Could not switch connection mode: ${err.message}`);
+    }
+  };
+
+  const handleOllamaScanComplete = (result: OllamaScanResult) => {
+    setOllamaScan(result);
+    if (connectionMode === 'ollama' && result.activeModel && !activeModel.startsWith('ollama:')) {
+      void handleSelectActiveModel(result.activeModel);
+    }
+  };
+
+  const handleAskZenoOllamaHelp = (prompt: string) => {
+    setPendingToolAttach(prompt);
+    setActiveTab('assistant');
+  };
+
   return (
+    <StudyToolsProvider>
     <MascotProvider>
     {/* Pure black shell. No select-none here: text stays selectable and
         index.css makes only buttons, nav and labels non-selectable. */}
-    <div className="flex h-screen w-screen overflow-hidden bg-black text-white font-sans">
+    <div className="relative flex h-screen w-screen overflow-hidden bg-black text-white font-sans">
+      {!immersiveStudy && <ThemeStage minimal={activeTab === 'study' || activeTab === 'ide'} />}
+      <div className="relative z-10 flex min-w-0 flex-1 overflow-hidden">
       {!immersiveStudy && <Sidebar activeTab={activeTab} onSelectTab={setActiveTab} />}
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -348,15 +537,31 @@ export default function App() {
           availableModels={availableModels}
           onChangeModel={(m) => {
             if (isGenerating) return;
-            const previousModel = activeModel;
-            setActiveModel(m);
-            api.settings.saveActiveModel(m).catch((err) => {
-              setActiveModel(previousModel);
-              setStartupError(`Could not save active model: ${err.message}`);
-            });
+            void handleSelectActiveModel(m);
+            if (m.startsWith('ollama:')) {
+              void api.ollama.getOptimization({
+                model: m,
+                host: ollamaHost,
+                autoOptimize: ollamaAutoOptimize,
+              }).then(async (res) => {
+                if (res?.optimization) {
+                  setOllamaScan((prev) => prev ? { ...prev, activeModel: m, optimization: res.optimization } : prev);
+                  await applyOllamaProfileToApp(res.optimization);
+                }
+              }).catch(() => {});
+            } else {
+              void revertAppSettingsForApi();
+            }
           }}
           isModelLocked={isGenerating}
+          connectionMode={connectionMode}
+          onToggleConnectionMode={() =>
+            void handleChangeConnectionMode(connectionMode === 'ollama' ? 'api' : 'ollama')
+          }
           telemetry={telemetry}
+          isSplitOpen={isGlobalSplit}
+          onToggleSplit={() => setIsGlobalSplit((v) => !v)}
+          onOpenSafety={() => setActiveTab('settings')}
         />}
 
         {startupError && !immersiveStudy && (
@@ -375,7 +580,15 @@ export default function App() {
           </div>
         )}
 
-        <main id="main" className="flex min-w-0 flex-1 overflow-hidden">
+        <main
+          id="main"
+          ref={mainSplitRef}
+          className={`flex min-w-0 flex-1 overflow-hidden ${isDraggingGlobalSplit ? 'select-none' : ''}`}
+        >
+          <div
+            className="flex min-w-0 flex-1 overflow-hidden"
+            style={isGlobalSplit && !immersiveStudy ? { flex: globalSplitRatio } : undefined}
+          >
           <div className={`flex min-w-0 flex-1 overflow-hidden ${activeTab === 'assistant' ? '' : 'hidden'}`}>
             <AssistantPage
               threads={threads}
@@ -485,8 +698,96 @@ export default function App() {
               onSaveApiKeySlots={handleSaveApiKeySlots}
               workspaceDir={workspaceDir}
               onSaveWorkspaceDir={handleSaveWorkspaceDir}
+              activeModel={activeModel}
+              onSelectModel={handleSelectActiveModel}
+              connectionMode={connectionMode}
+              onChangeConnectionMode={handleChangeConnectionMode}
+              ollamaHost={ollamaHost}
+              onChangeOllamaHost={setOllamaHost}
+              ollamaAutoOptimize={ollamaAutoOptimize}
+              onToggleOllamaAutoOptimize={(enabled) => {
+                setOllamaAutoOptimize(enabled);
+                void api.settings.saveSettings({ ollamaAutoOptimize: enabled });
+              }}
+              ollamaScan={ollamaScan}
+              onOllamaScanComplete={handleOllamaScanComplete}
+              isModelLocked={isGenerating}
+              onAskZenoHelp={handleAskZenoOllamaHelp}
+              onOpenHelp={() => setActiveTab('help')}
             />
           </div>
+
+          <div className={`flex min-w-0 flex-1 overflow-hidden ${activeTab === 'help' ? '' : 'hidden'}`}>
+            <HelpPage
+              workspaceDir={workspaceDir}
+              onNavigate={(tab) => setActiveTab(tab)}
+              onToggleSplit={() => setIsGlobalSplit((v) => !v)}
+            />
+          </div>
+          </div>
+
+          {isGlobalSplit && !immersiveStudy && (
+            <>
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize split view. Double-click to reset."
+                aria-valuemin={25}
+                aria-valuemax={75}
+                aria-valuenow={Math.round(globalSplitRatio * 100)}
+                tabIndex={0}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  setIsDraggingGlobalSplit(true);
+                }}
+                onPointerMove={(e) => {
+                  if (!isDraggingGlobalSplit || !mainSplitRef.current) return;
+                  const rect = mainSplitRef.current.getBoundingClientRect();
+                  if (rect.width <= 0) return;
+                  const ratio = (e.clientX - rect.left) / rect.width;
+                  setGlobalSplitRatio(Math.max(0.25, Math.min(0.75, ratio)));
+                }}
+                onPointerUp={(e) => {
+                  setIsDraggingGlobalSplit(false);
+                  try {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  } catch {}
+                }}
+                onPointerCancel={() => setIsDraggingGlobalSplit(false)}
+                onDoubleClick={() => setGlobalSplitRatio(0.55)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowLeft') {
+                    e.preventDefault();
+                    setGlobalSplitRatio((r) => Math.max(0.25, r - 0.02));
+                  } else if (e.key === 'ArrowRight') {
+                    e.preventDefault();
+                    setGlobalSplitRatio((r) => Math.min(0.75, r + 0.02));
+                  } else if (e.key === 'Home') {
+                    e.preventDefault();
+                    setGlobalSplitRatio(0.55);
+                  }
+                }}
+                style={{ background: 'var(--line)' }}
+                className="w-1.5 shrink-0 cursor-col-resize transition-colors hover:bg-white/30"
+              />
+              <div
+                className="flex min-w-0 overflow-hidden"
+                style={{ flex: 1 - globalSplitRatio }}
+              >
+                <SplitWorkspacePane
+                  workspaceDir={workspaceDir}
+                  activeModel={activeModel}
+                  apiKey={chatApiKey}
+                  threads={threads}
+                  onDeleteThread={handleDeleteThread}
+                  onUpdateThreads={setThreads}
+                  onFileSaved={() => setFilesRefreshKey((k) => k + 1)}
+                  onCloseSplit={() => setIsGlobalSplit(false)}
+                />
+              </div>
+            </>
+          )}
         </main>
       </div>
 
@@ -497,9 +798,21 @@ export default function App() {
           onFileSaved={() => setFilesRefreshKey((k) => k + 1)}
         />
       )}
+      </div>
       {!immersiveStudy && <MascotOverlay />}
       <UltraTimingOverlay isUltra={perfMode === 'ultra'} />
+      <TimerWidget />
+      <FocusModeBanner />
+      <AssessmentSetupModal activeModel={memoryModel} apiKey={geminiApiKey} />
+      <AssessmentRunner activeModel={memoryModel} apiKey={geminiApiKey} />
+      <AssessmentResults activeModel={memoryModel} apiKey={geminiApiKey} />
+      <MermaidTool activeModel={memoryModel} apiKey={geminiApiKey} />
+      <FlashcardsTool activeModel={memoryModel} apiKey={geminiApiKey} />
+      <SummaryTool activeModel={memoryModel} apiKey={geminiApiKey} />
+      <ScratchpadTool workspaceDir={workspaceDir} />
+      <StudyStatsDashboard />
     </div>
     </MascotProvider>
+    </StudyToolsProvider>
   );
 }

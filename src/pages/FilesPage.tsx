@@ -257,7 +257,7 @@ export const FilesPage: React.FC<FilesPageProps> = ({
   };
 
   return (
-    <div className="flex flex-1 flex-col overflow-hidden bg-black text-white">
+    <div className="flex flex-1 flex-col overflow-hidden bg-transparent text-white">
       {/* Header & Toolbar */}
       <div data-mascot-floor="true" className="border-b border-white/10 px-6 py-4">
         <div className="flex flex-wrap items-center justify-between gap-4">

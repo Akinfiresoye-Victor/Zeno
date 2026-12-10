@@ -21,19 +21,19 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ initialText, fil
 
   return (
     <div className="flex h-full flex-col gap-3">
-      <div className="flex items-center justify-between border-b border-white/10 pb-2 text-[12px]">
-        <div className="flex gap-1 rounded bg-white/[0.05] p-0.5">
+      <div className="flex items-center justify-between border-b border-[var(--line)] pb-2 text-[12px]">
+        <div className="flex gap-1 rounded bg-[var(--surface-1)] p-0.5">
           <button
             type="button"
             onClick={() => setMode('preview')}
-            className={`rounded px-2.5 py-1 ${mode === 'preview' ? 'bg-white text-black font-medium' : 'text-white/60 hover:text-white'}`}
+            className={`rounded px-2.5 py-1 ${mode === 'preview' ? 'bg-[var(--text)] text-[var(--bg)] font-medium' : 'text-[var(--text-2)] hover:text-[var(--text)]'}`}
           >
             Preview
           </button>
           <button
             type="button"
             onClick={() => setMode('edit')}
-            className={`rounded px-2.5 py-1 ${mode === 'edit' ? 'bg-white text-black font-medium' : 'text-white/60 hover:text-white'}`}
+            className={`rounded px-2.5 py-1 ${mode === 'edit' ? 'bg-[var(--text)] text-[var(--bg)] font-medium' : 'text-[var(--text-2)] hover:text-[var(--text)]'}`}
           >
             Edit
           </button>

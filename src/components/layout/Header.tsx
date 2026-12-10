@@ -1,5 +1,6 @@
 import React from 'react';
-import { NavigationTab, SystemTelemetry } from '../../types';
+import { Columns2, Cpu, ShieldCheck } from 'lucide-react';
+import { ConnectionMode, NavigationTab, SystemTelemetry } from '../../types';
 import './header.css';
 
 interface HeaderProps {
@@ -8,7 +9,12 @@ interface HeaderProps {
   availableModels: string[];
   onChangeModel: (model: string) => void;
   isModelLocked?: boolean;
+  connectionMode?: ConnectionMode;
+  onToggleConnectionMode?: () => void;
   telemetry: SystemTelemetry | null;
+  isSplitOpen?: boolean;
+  onToggleSplit?: () => void;
+  onOpenSafety?: () => void;
 }
 
 const TITLES: Record<NavigationTab, string> = {
@@ -22,6 +28,7 @@ const TITLES: Record<NavigationTab, string> = {
   mascot: 'Mascot',
   mini: 'Thistle Mini',
   settings: 'Settings',
+  help: 'Help & Shortcuts',
 };
 
 const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
@@ -32,7 +39,12 @@ export const Header: React.FC<HeaderProps> = ({
   availableModels,
   onChangeModel,
   isModelLocked = false,
+  connectionMode = 'api',
+  onToggleConnectionMode,
   telemetry,
+  isSplitOpen = false,
+  onToggleSplit,
+  onOpenSafety,
 }) => {
   // Settings carries its own title and save button.
   if (activeTab === 'settings') return null;
@@ -68,6 +80,48 @@ export const Header: React.FC<HeaderProps> = ({
           </dl>
         )}
 
+        {onOpenSafety && (
+          <button
+            type="button"
+            className="hdr-split-btn"
+            onClick={onOpenSafety}
+            title="Orchid Safety Kernel & Gladiolus Verification are active — click to configure or view audit logs"
+          >
+            <ShieldCheck size={14} className="text-acid-400" />
+            <span className="hidden md:inline">Orchid · Gladiolus</span>
+          </button>
+        )}
+
+        {onToggleSplit && (
+          <button
+            type="button"
+            className="hdr-split-btn"
+            aria-pressed={isSplitOpen}
+            onClick={onToggleSplit}
+            title={isSplitOpen ? 'Close Split View (Ctrl+\\)' : 'Open Split View (Ctrl+\\)'}
+          >
+            <Columns2 size={14} />
+            <span className="hidden sm:inline">Split</span>
+          </button>
+        )}
+
+        {onToggleConnectionMode && (
+          <button
+            type="button"
+            className="hdr-split-btn"
+            disabled={isModelLocked}
+            onClick={onToggleConnectionMode}
+            title={
+              connectionMode === 'ollama'
+                ? 'Ollama Local Mode active — click to switch to API Provider Mode'
+                : 'API Provider Mode active — click to switch to Ollama Local Mode'
+            }
+          >
+            <Cpu size={13} />
+            <span>{connectionMode === 'ollama' ? 'Ollama → API' : 'API → Ollama'}</span>
+          </button>
+        )}
+
         <select
           className="hdr-model"
           aria-label="Model"
@@ -78,7 +132,7 @@ export const Header: React.FC<HeaderProps> = ({
         >
           {models.map((m) => (
             <option key={m} value={m}>
-              {m}
+              {m.startsWith('ollama:') ? m.slice(7) : m}
             </option>
           ))}
         </select>

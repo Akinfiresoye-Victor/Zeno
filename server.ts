@@ -6,6 +6,10 @@ import path from 'path';
 import fs from 'fs';
 import { exec } from 'child_process';
 import os from 'os';
+import { fileURLToPath } from 'url';
+import { createStudyToolsRouter, isFocusModeActive } from './server/studyTools';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 dotenv.config();
 
@@ -13,6 +17,7 @@ const app = express();
 const PORT = 3000;
 
 app.use(express.json({ limit: '50mb' }));
+app.use('/api/study-tools', createStudyToolsRouter());
 
 function atomicWriteFile(filePath: string, content: string): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -555,6 +560,13 @@ app.post('/api/agent/project-context', (req: Request, res: Response) => {
 
 // Autonomous Chat Loop with 3 Thinking Levels (Basic, Medium, Expert)
 app.post('/api/chat', async (req: Request, res: Response) => {
+  if (isFocusModeActive()) {
+    return res.status(403).json({
+      error: 'FOCUS_MODE_ACTIVE',
+      reply: 'Focus Mode is on — AI is unavailable until you submit or end Focus Mode.',
+    });
+  }
+
   const { message, history, model, thinkingLevel = 'Medium', customApiKey, mode, attachments } = req.body;
 
   if (mode === 'agentic') {

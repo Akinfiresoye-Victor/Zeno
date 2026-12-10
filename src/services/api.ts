@@ -14,7 +14,26 @@ import {
   MemoryLobe,
   MemorySearchResult,
   ToolCatalogItem,
+  OllamaScanResult,
+  OllamaOptimizationProfile,
+  OllamaModelInfo,
+  OllamaSystemSpecs,
+  OllamaInstallReadiness,
+  OllamaInstallJobStatus,
 } from '../types';
+import type {
+  AssessmentAttempt,
+  AssessmentConfig,
+  AssessmentPreset,
+  Flashcard,
+  FocusSession,
+  MermaidDiagramType,
+  SavedDiagram,
+  ScratchpadNote,
+  StudyStats,
+  StudySummary,
+  SummaryKind,
+} from '../types/studyTools';
 
 export { projectsApi } from './projectsApi';
 
@@ -706,6 +725,22 @@ export const api = {
       await responseJson(res, 'Saving workspace directory');
       return true;
     },
+
+    async saveSettings(payload: Record<string, any>): Promise<boolean> {
+      const bridged = await callBridge('save_settings', payload);
+      if (bridged !== null) {
+        assertSaved(bridged, 'Saving settings');
+        return true;
+      }
+
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      await responseJson(res, 'Saving settings');
+      return true;
+    },
   },
 
   // Delete methods across tabs
@@ -726,6 +761,19 @@ export const api = {
       const bridged = await callBridge('clear_safety_evaluations', { log_ids: logIds });
       if (bridged) return bridged.ok;
       return true;
+    },
+
+    async getOrchidLogs(limit = 20): Promise<Array<{
+      id: number;
+      timestamp: string;
+      tool_name: string;
+      arguments_json?: string;
+      exit_code?: number | null;
+      duration_ms?: number | null;
+      output_preview?: string;
+    }>> {
+      const bridged = await callBridge('get_safety_logs', { limit });
+      return Array.isArray(bridged) ? bridged : [];
     },
   },
 
@@ -936,6 +984,272 @@ export const api = {
       const bridged = await callBridge('ide_terminal_interrupt', { session_id: sessionId });
       if (bridged) return bridged;
       return { ok: false, error: 'Bridge not available' };
+    },
+  },
+
+  // --------------------------------------------------------------------------
+  // Study Tools Suite
+  // --------------------------------------------------------------------------
+  studyTools: {
+    async getFocus(): Promise<FocusSession> {
+      const res = await fetch('/api/study-tools/focus');
+      return responseJson<FocusSession>(res, 'Loading Focus Mode');
+    },
+    async startFocus(durationMinutes?: number, reason: 'manual' | 'test' | 'exam' = 'manual', attemptId?: string): Promise<FocusSession> {
+      const res = await fetch('/api/study-tools/focus/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ durationMinutes, reason, attemptId }),
+      });
+      return responseJson<FocusSession>(res, 'Starting Focus Mode');
+    },
+    async stopFocus(): Promise<FocusSession> {
+      const res = await fetch('/api/study-tools/focus/stop', { method: 'POST' });
+      return responseJson<FocusSession>(res, 'Stopping Focus Mode');
+    },
+    async getPresets(): Promise<AssessmentPreset[]> {
+      const res = await fetch('/api/study-tools/presets');
+      return responseJson<AssessmentPreset[]>(res, 'Loading presets');
+    },
+    async savePreset(name: string, config: AssessmentPreset['config']): Promise<AssessmentPreset> {
+      const res = await fetch('/api/study-tools/presets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, config }),
+      });
+      return responseJson<AssessmentPreset>(res, 'Saving preset');
+    },
+    async deletePreset(id: string): Promise<void> {
+      const res = await fetch(`/api/study-tools/presets/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await responseJson(res, 'Deleting preset');
+    },
+    async generateAssessment(payload: { config: AssessmentConfig; model?: string; customApiKey?: string }): Promise<AssessmentAttempt> {
+      const res = await fetch('/api/study-tools/assessments/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return responseJson<AssessmentAttempt>(res, 'Generating assessment');
+    },
+    async getActiveAttempt(): Promise<AssessmentAttempt | null> {
+      const res = await fetch('/api/study-tools/assessments/active');
+      return responseJson<AssessmentAttempt | null>(res, 'Loading active assessment');
+    },
+    async saveProgress(id: string, progress: Partial<Pick<AssessmentAttempt, 'answers' | 'flaggedIds' | 'hintsUsedIds' | 'tabSwitches' | 'pausedAt' | 'pausedTotalMs' | 'endsAt'>>): Promise<void> {
+      const res = await fetch(`/api/study-tools/assessments/${encodeURIComponent(id)}/progress`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(progress),
+      });
+      await responseJson(res, 'Saving progress');
+    },
+    async requestHint(id: string, questionId: string): Promise<{ hint: string }> {
+      const res = await fetch(`/api/study-tools/assessments/${encodeURIComponent(id)}/hint`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ questionId }),
+      });
+      return responseJson<{ hint: string }>(res, 'Getting hint');
+    },
+    async submitAssessment(id: string, payload: { answers: Record<string, string | string[]>; tabSwitches: { timestamp: string }[]; model?: string; customApiKey?: string }): Promise<AssessmentAttempt> {
+      const res = await fetch(`/api/study-tools/assessments/${encodeURIComponent(id)}/submit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return responseJson<AssessmentAttempt>(res, 'Submitting assessment');
+    },
+    async abandonAssessment(id: string): Promise<void> {
+      const res = await fetch(`/api/study-tools/assessments/${encodeURIComponent(id)}/abandon`, { method: 'POST' });
+      await responseJson(res, 'Abandoning assessment');
+    },
+    async getHistory(): Promise<AssessmentAttempt[]> {
+      const res = await fetch('/api/study-tools/history');
+      return responseJson<AssessmentAttempt[]>(res, 'Loading assessment history');
+    },
+    async generateMermaid(payload: { material: string; diagramType: MermaidDiagramType; model?: string; customApiKey?: string }): Promise<{ code: string }> {
+      const res = await fetch('/api/study-tools/mermaid/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return responseJson<{ code: string }>(res, 'Generating diagram');
+    },
+    async fixMermaid(payload: { code: string; errorMessage: string; model?: string; customApiKey?: string }): Promise<{ code: string }> {
+      const res = await fetch('/api/study-tools/mermaid/fix', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return responseJson<{ code: string }>(res, 'Fixing diagram');
+    },
+    async getDiagrams(): Promise<SavedDiagram[]> {
+      const res = await fetch('/api/study-tools/diagrams');
+      return responseJson<SavedDiagram[]>(res, 'Loading diagrams');
+    },
+    async saveDiagram(payload: { title: string; type: MermaidDiagramType; code: string }): Promise<SavedDiagram> {
+      const res = await fetch('/api/study-tools/diagrams', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return responseJson<SavedDiagram>(res, 'Saving diagram');
+    },
+    async deleteDiagram(id: string): Promise<void> {
+      const res = await fetch(`/api/study-tools/diagrams/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await responseJson(res, 'Deleting diagram');
+    },
+    async getFlashcards(): Promise<Flashcard[]> {
+      const res = await fetch('/api/study-tools/flashcards');
+      return responseJson<Flashcard[]>(res, 'Loading flashcards');
+    },
+    async generateFlashcards(payload: { material: string; sourceName?: string; count?: number; model?: string; customApiKey?: string }): Promise<Flashcard[]> {
+      const res = await fetch('/api/study-tools/flashcards/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return responseJson<Flashcard[]>(res, 'Generating flashcards');
+    },
+    async createFlashcard(payload: { front: string; back: string; topic?: string; sourceName?: string }): Promise<Flashcard> {
+      const res = await fetch('/api/study-tools/flashcards', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return responseJson<Flashcard>(res, 'Creating flashcard');
+    },
+    async updateFlashcard(id: string, patch: Partial<Flashcard>): Promise<Flashcard> {
+      const res = await fetch(`/api/study-tools/flashcards/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      return responseJson<Flashcard>(res, 'Updating flashcard');
+    },
+    async deleteFlashcard(id: string): Promise<void> {
+      const res = await fetch(`/api/study-tools/flashcards/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await responseJson(res, 'Deleting flashcard');
+    },
+    async getSummaries(): Promise<StudySummary[]> {
+      const res = await fetch('/api/study-tools/summaries');
+      return responseJson<StudySummary[]>(res, 'Loading summaries');
+    },
+    async generateSummary(payload: { material: string; sourceName?: string; kind: SummaryKind; model?: string; customApiKey?: string }): Promise<StudySummary> {
+      const res = await fetch('/api/study-tools/summary/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return responseJson<StudySummary>(res, 'Generating summary');
+    },
+    async getScratchpad(sourceKey: string): Promise<ScratchpadNote> {
+      const res = await fetch(`/api/study-tools/scratchpad?sourceKey=${encodeURIComponent(sourceKey)}`);
+      return responseJson<ScratchpadNote>(res, 'Loading scratchpad');
+    },
+    async saveScratchpad(sourceKey: string, content: string): Promise<ScratchpadNote> {
+      const res = await fetch('/api/study-tools/scratchpad', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sourceKey, content }),
+      });
+      return responseJson<ScratchpadNote>(res, 'Saving scratchpad');
+    },
+    async logSession(payload: { label: string; mode: string; durationSeconds: number }): Promise<void> {
+      const res = await fetch('/api/study-tools/sessions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      await responseJson(res, 'Logging study session');
+    },
+    async getStats(): Promise<StudyStats> {
+      const res = await fetch('/api/study-tools/stats');
+      return responseJson<StudyStats>(res, 'Loading study stats');
+    },
+  },
+
+  // --------------------------------------------------------------------------
+  // Ollama Local AI Setup, Hardware Scan & Optimization
+  // --------------------------------------------------------------------------
+  ollama: {
+    async connectAndScan(payload?: {
+      host?: string;
+      model?: string;
+      autoOptimize?: boolean;
+    }): Promise<OllamaScanResult> {
+      const bridged = await callBridge('ollama_connect_and_scan', payload || {});
+      if (bridged) return bridged as OllamaScanResult;
+      throw new Error('Ollama local connection requires the ZenoThistle desktop app.');
+    },
+
+    async startService(host?: string): Promise<{ ok: boolean; running?: boolean; error?: string }> {
+      const bridged = await callBridge('ollama_start_service', { host });
+      if (bridged) return bridged;
+      return { ok: false, error: 'Desktop bridge unavailable.' };
+    },
+
+    async getOptimization(payload: {
+      model: string;
+      host?: string;
+      autoOptimize?: boolean;
+    }): Promise<{
+      ok: boolean;
+      model?: OllamaModelInfo | null;
+      optimization: OllamaOptimizationProfile;
+      specs: OllamaSystemSpecs;
+    }> {
+      const bridged = await callBridge('ollama_get_optimization', payload);
+      if (bridged) return bridged;
+      throw new Error('Desktop bridge unavailable.');
+    },
+
+    async applyOptimization(mode: string): Promise<{ ok: boolean; mode?: string }> {
+      const bridged = await callBridge('ollama_apply_optimization', { mode });
+      if (bridged) return bridged;
+      return { ok: false };
+    },
+
+    async pullModel(model: string, host?: string): Promise<{ ok: boolean; model?: string; status?: string; error?: string }> {
+      const bridged = await callBridge('ollama_pull_model', { model, host });
+      if (bridged) return bridged;
+      return { ok: false, error: 'Desktop bridge unavailable.' };
+    },
+
+    async checkInstallReadiness(model: string, host?: string): Promise<OllamaInstallReadiness> {
+      const bridged = await callBridge('ollama_check_install_readiness', { model, host });
+      if (bridged) return bridged as OllamaInstallReadiness;
+      return { ok: false, can_install: false, error: 'Desktop bridge unavailable.' };
+    },
+
+    async startModelInstall(model: string, host?: string): Promise<OllamaInstallJobStatus> {
+      const bridged = await callBridge('ollama_start_model_install', { model, host });
+      if (bridged) return bridged as OllamaInstallJobStatus;
+      throw new Error('Desktop bridge unavailable.');
+    },
+
+    async startAppInstall(): Promise<OllamaInstallJobStatus> {
+      const bridged = await callBridge('ollama_start_app_install', {});
+      if (bridged) return bridged as OllamaInstallJobStatus;
+      throw new Error('Desktop bridge unavailable.');
+    },
+
+    async getInstallStatus(jobId: string): Promise<OllamaInstallJobStatus> {
+      const bridged = await callBridge('ollama_get_install_status', { jobId });
+      if (bridged) return bridged as OllamaInstallJobStatus;
+      throw new Error('Desktop bridge unavailable.');
+    },
+
+    async respondInstallPrompt(jobId: string, answer: string): Promise<OllamaInstallJobStatus> {
+      const bridged = await callBridge('ollama_respond_install_prompt', { jobId, answer });
+      if (bridged) return bridged as OllamaInstallJobStatus;
+      throw new Error('Desktop bridge unavailable.');
+    },
+
+    async cancelInstall(jobId: string): Promise<OllamaInstallJobStatus> {
+      const bridged = await callBridge('ollama_cancel_install', { jobId });
+      if (bridged) return bridged as OllamaInstallJobStatus;
+      throw new Error('Desktop bridge unavailable.');
     },
   },
 };

@@ -110,11 +110,22 @@ ZAI_TOOL_DESCRIPTIONS: dict[str, str] = {}
 
 
 def _load_zai_tools() -> None:
+    import sys
+
     try:
         import agent_tools  # type: ignore
     except ImportError as exc:
-        logger.warning("zai-tools (`agent_tools`) is not installed: %s", exc)
-        return
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass and str(meipass) not in sys.path:
+            sys.path.insert(0, str(meipass))
+            try:
+                import agent_tools  # type: ignore
+            except ImportError as exc2:
+                logger.warning("zai-tools (`agent_tools`) is not installed: %s", exc2)
+                return
+        else:
+            logger.warning("zai-tools (`agent_tools`) is not installed: %s", exc)
+            return
 
     # Replace stdin input() gate with GUI-safe approval hook
     try:

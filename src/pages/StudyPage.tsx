@@ -7,6 +7,7 @@ import {
   FileText,
   FolderOpen,
   Globe2,
+  Lock,
   Minimize,
   Paperclip,
   PanelLeftClose,
@@ -21,6 +22,8 @@ import { ScreenshotTargetModal } from '../components/common/ScreenshotTargetModa
 import { renderMarkdown, renderStreamingMarkdown } from '../utils/markdown';
 import type { AssistantMessage, AssistantThread, AttachedItem, ScreenTarget, WorkspaceFile } from '../types';
 import { usePerformanceMode } from '../ui/lite';
+import { useStudyTools } from '../context/StudyToolsContext';
+import { StudyToolsPanel } from '../components/study/StudyToolsPanel';
 
 const PdfViewer = React.lazy(() => import('../components/common/viewers/PdfViewer'));
 const MarkdownViewer = React.lazy(() => import('../components/common/viewers/MarkdownViewer'));
@@ -493,6 +496,7 @@ const StudyPane: React.FC<{
   const activeThread = threads.find((thread) => thread.id === pane.activeThreadId) || null;
   const conversationList = threads;
   const displayedResources = pane.folderOpened ? pane.resources : pane.recentResources;
+  const { focusSession, setStudyMaterial } = useStudyTools();
   const studySource = pane.studyReferencePath === '__none__'
     ? null
     : referenceResources.find((resource) => resource.path === pane.studyReferencePath)
@@ -503,6 +507,16 @@ const StudyPane: React.FC<{
     : studySource?.path === referenceLoadedPath
       ? fileText(referenceData)
       : '';
+
+  useEffect(() => {
+    if (studySource && studySourceText) {
+      setStudyMaterial({
+        name: studySource.name,
+        path: studySource.path,
+        content: studySourceText,
+      });
+    }
+  }, [studySource?.path, studySource?.name, studySourceText, setStudyMaterial]);
 
   useEffect(() => {
     if (!pane.activePath) {
@@ -1393,6 +1407,7 @@ const StudyPane: React.FC<{
           </button>
           <textarea
             value={draft}
+            disabled={focusSession.active}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey) {
@@ -1401,12 +1416,24 @@ const StudyPane: React.FC<{
               }
             }}
             rows={1}
-            placeholder={studySource ? `Ask about ${studySource.name}` : 'Ask a question'}
+            placeholder={
+              focusSession.active
+                ? 'Focus Mode is on — AI is unavailable until you submit'
+                : studySource
+                  ? `Ask about ${studySource.name}`
+                  : 'Ask a question'
+            }
             aria-label="Message about your study material"
           />
+          {focusSession.active && (
+            <span className="inline-flex items-center gap-1 px-2 text-xs text-flare-300" title="AI is locked during Focus Mode">
+              <Lock size={13} />
+            </span>
+          )}
           <button
             type="button"
             className="study-research"
+            disabled={focusSession.active}
             aria-pressed={webResearchEnabled}
             title={webResearchEnabled ? 'Prioritize live web research for this study chat' : 'Web research is not pinned'}
             aria-label={webResearchEnabled ? 'Turn off prioritized web research' : 'Turn on prioritized web research'}
@@ -1418,7 +1445,7 @@ const StudyPane: React.FC<{
           <button
             className="study-send"
             type="submit"
-            disabled={(!draft.trim() && attachments.length === 0) || folderAttachmentError || isSending || isReadingAttachment || isCapturingScreen || (attachments.length === 0 && sourceBlocked)}
+            disabled={focusSession.active || (!draft.trim() && attachments.length === 0) || folderAttachmentError || isSending || isReadingAttachment || isCapturingScreen || (attachments.length === 0 && sourceBlocked)}
             aria-label="Send"
             title={sourceBlocked ? 'Loading the study source' : isReadingAttachment ? 'Reading attachments' : 'Send'}
           >
@@ -1625,6 +1652,7 @@ export const StudyPage: React.FC<StudyPageProps> = ({
   return (
     <div className={`study ${isImmersive ? 'immersive' : ''}`}>
       <style>{css}</style>
+      <div className="flex flex-col-reverse md:flex-row flex-1 min-h-0 overflow-hidden">
       <main
         ref={panesRef}
         className={`study-panes ${isSplit ? 'split' : ''} ${isDraggingSplit ? 'dragging' : ''}`}
@@ -1694,6 +1722,8 @@ export const StudyPage: React.FC<StudyPageProps> = ({
           </>
         )}
       </main>
+      <StudyToolsPanel />
+      </div>
       {modeError && <div className="study-toast" role="alert">{modeError}</div>}
     </div>
   );
